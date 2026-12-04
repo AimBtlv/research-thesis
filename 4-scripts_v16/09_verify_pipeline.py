@@ -2,25 +2,8 @@
 # -*- coding: utf-8 -*-
 """
 Name: 09_verify_pipeline.py
-Description: Workflow Stage 1, final check of the whole pipeline (Steps 1-5).
-             Compares every output in <scripts folder>/output/ with the files
-             of the repository (byte-identical where a step only re-runs an
-             existing script) and with the reference numbers of the last
-             checked run (catalogue v13.2 + parser v14.4 + grapheme v14.5 on
-             the whole Old Babylonian corpus: OBP_full/practiceOBP_all.atf,
-             16,906 tablets, 15,709 with text). Prints PASS / DIFF / INFO /
-             SKIP for each check.
-             The big files (atf_tokens.csv, grapheme.csv) are read row by row
-             and counted on the fly, they are never loaded into memory as a
-             whole: this keeps the check fast and light.
-             The Diri check knows two special cases: the reference list is
-             looked for in DataProfile/step2 first and then in DataProfile/
-             step1, and a run of Step 05 that stopped with an incomplete
-             Oracc download (diri_lexical_list_PARTIAL.csv) is reported as
-             DIFF with an explanation.
-Author: Aima, prepared with Claude
-Date: 2026-11-22
-Version: 2.0
+
+
 """
 
 import csv

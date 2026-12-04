@@ -2,38 +2,8 @@
 # -*- coding: utf-8 -*-
 """
 Name: 10_build_manual_check.py
-Description: Workflow Stage 1, Step 6.0 (manual check of the catalogue and of
-             the parser, before the gold standard). Builds one CSV file per
-             problem (P01-P14) for the manual check by the supervisor, from
-             the outputs of Steps 1-5 and osl.asl:
-               P01 modifier lost in a name split          (manual)
-               P02 name = compound and simple sign        (auto-fixed, confirm)
-               P03 compound without an attested reading   (manual)
-               P04 compound nested in a longer form       (manual)
-               P05 guessed readings (inferred)            (one decision)
-               P06 duplicated components                  (auto-fixed, confirm)
-               P07 placeholder components X / O / ?       (manual)
-               P08 span of readings merged into a compound
-                   whose glyphs differ from the separate readings (manual)
-               P09 syllabary name without Unicode used in the corpus (manual)
-               P10 OSL / catalogue reading conflicts      (manual)
-               P11 syllabary / OSL sign disagreements     (manual)
-               P12 unresolved tokens                      (manual)
-               P13 compounds the script could not split   (optional)
-               P14 control sample of the decompositions   (sample)
-               P15 registered name with the code of another sign
-                   (da -> A₂, ri, nam, u)                  (auto-fixed, confirm)
-             Every row has corpus counts split into school / practical
-             tablets and the main sites, because the thesis compares school
-             and practical writing by place (Old Babylonian period only).
-             The empty columns at the right end (decision ...) are filled in
-             by hand. Output: output/manual_check_v2/P01_...csv ... P14_...csv
-             and summary.json. Run AFTER 00_run_pipeline.py.
-Author: Aima, prepared with Claude
-Date: 2026-11-22
-Version: 1.2 (P09 OSL suggestions also by reading; P10 column relation: a
-         @form of the same sign or really different signs; P12 column
-         kind_guess; P02 keeps the old split of the name in old_components)
+
+
 """
 
 import csv

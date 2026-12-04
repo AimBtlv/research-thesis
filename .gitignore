@@ -7,20 +7,18 @@ __MACOSX/
 __pycache__/
 *.pyc
 
-# Archives (the corpus archive and the release archive of Step 5)
-*.zip
+
 
 # Oracc DCCLT archives (download: https://oracc.museum.upenn.edu/json/)
 2-dataset/DataProfile/step2/dcclt/
 
 # Step 5: files over the GitHub limit of 100 MB (attached to the release v16)
-2-dataset/DataProfile/step5/atf_tokens.csv
-2-dataset/DataProfile/step5/grapheme.csv
-4-scripts_v15/output/step5/atf_tokens.csv
-4-scripts_v15/output/step5/grapheme.csv
+!2-dataset/DataProfile/step5/atf_tokens.csv
+!2-dataset/DataProfile/step5/grapheme.csv
+!4-scripts_v15/output/step5/atf_tokens.csv
+!4-scripts_v15/output/step5/grapheme.csv
 
-# Step 5.1: one text file per tablet (recreated by 07)
-2-dataset/DataProfile/step5/txt/
 # Step 5: the two large CSV files, zipped (each under 100 MB)
-/usr/local/bin/python3dataset/DataProfile/step5/atf_tokens.csv.zip
-/usr/local/bin/python3dataset/DataProfile/step5/grapheme.csv.zip
+!2-dataset/DataProfile/step5/atf_tokens.csv.zip
+!2-dataset/DataProfile/step5/grapheme.csv.zip
+2-dataset/DataProfile/step5/*.csv

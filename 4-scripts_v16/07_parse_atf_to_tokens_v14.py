@@ -2,50 +2,6 @@
 # -*- coding: utf-8 -*-
 """
 Name: 07_parse_atf_to_tokens_v14.py (= 1_transferTrLit_Sign_v14.py)
-Description: Workflow Stage 1, Step 5 (part 1). ATF -> atf_tokens.csv (one row
-             per resolved token) + one cleaned .txt per tablet + warnings.csv.
-             v13 changes (everything else as in v12):
-             1. A variant row of the catalogue that is a registered sign of
-                its own (e.g. MAŠ₂, U+12227) is resolved under its own name
-                instead of the parent's (KUN), so that Step 5.2 finds the right
-                code point; purely graphic variants (ASAL₂~a) keep the parent
-                name, because ATF does not record the form of a sign.
-             2. The ATF underscore _..._ is no longer left inside the tokens
-                (it made '_lugal_' unresolvable). It is read as a language
-                switch and stored in the new column 'underscore_region':
-                'sumerogram' in an Akkadian text (#atf: lang akk, or no
-                language line), 'akkadian' in a Sumerian text.
-             3. The column separator '&' (lexical / mathematical texts) is
-                skipped instead of being reported as an unresolved token.
-             v14 changes (on top of v13):
-             4. Editorial brackets are no longer deleted silently. Signs in
-                [ ] (restored by the editor), < > (omitted by the scribe,
-                supplied by the editor) and << >> (superfluous, written by
-                the scribe) are kept and labelled in the new column
-                'editorial_state' (restored / supplied / superfluous), so
-                that Stage 2 can decide what to count.
-             5. 'x' and '(x)' (unreadable sign) become token_kind
-                'unreadable' instead of the catalogue sign X.
-             6. Qualified readings reading(SIGN) and reading!(SIGN), e.g.
-                kux(DU), gal!(GIR3), libx(|NI.UDU|), are resolved by the sign
-                name in brackets (source = QUALIFIER); sign names written
-                with ATF 'x' are matched with the operator × (|LAGABxTIL|).
-             7. Numerals inside words (2(disz)-kam) and bare digits are
-                numerals, not unresolved tokens.
-             8. Parallel / score lines of lexical texts (||B 384) are skipped.
-             9. Empty pieces left by adjacent determinatives ({disz}{d}utu)
-                are dropped.
-             v14.1-v14.3 changes:
-             10. A file with many tablets (OBP.atf, practiceOBP_all.atf) is
-                 split at its '&P...' lines; one file or a folder is accepted.
-                 Default input: the whole OB corpus, practiceOBP_all.atf.
-             11. ATF markup of lexical lists (%a, %s, %sux, '=', '~') is not
-                 a word and is skipped.
-             12. ş/ţ (cedilla, syllabaries) and ṣ/ṭ (dot below, OSL and ATF):
-                 when the exact lookup fails, a second index with one folded
-                 form is tried, so the exact (OSL) reading always wins.
-             Uses sign_catalogue_v13.csv / compound_form_reading_table_v13.csv.
-
 """
 import csv
 import re
