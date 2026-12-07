@@ -39,6 +39,14 @@ Description: Workflow Stage 1, Step 5 (part 2). atf_tokens.csv -> grapheme.csv
                 function_needs_check, line_ref (side:column:line).
              Uses sign_catalogue_v13.csv, atf_tokens.csv from part 1 v14,
              osl.asl and the ATF text (for the function rules).
+             v14.6 changes (normalization of sign names, see 07 v14.6):
+             9. token_kind 'sequence' (a qualifier or sign name that is a
+                sequence of known signs, resolved_name 'GIŠ + TUG₂'): one row
+                per sign, is_compound COMPOUND, component_position 1, 2 ...,
+                the code point of every sign from the catalogue.
+             10. token_kind 'alternative' (editorial a/b) is skipped like
+                 'unreadable': the editor did not decide which sign it is.
+Version: 14.6
 
 """
 
@@ -197,7 +205,7 @@ def determine_sign_type(raw_atf_token: str, token_kind: str,
     """LOGO/SYLL is a property of a single atomic token's actual case in
     the source text. Compounds are their own category, not assigned a
     LOGO/SYLL value at all (see module docstring, point 4)."""
-    if token_kind == "compound":
+    if token_kind in ("compound", "sequence"):          # v14.6: sequence
         return "COMPOUND"
     if token_kind == "numeral":
         return "NUMERAL"
@@ -524,7 +532,22 @@ def process_tokens(tokens_path: str, atomic_lookup: dict, compound_components: d
                                 "sign_phonetic": row["raw_atf_token"],
                                 "is_compound": "SIMPLE", "component_position": ""})
 
-            elif row["token_kind"] in ("broken", "unreadable"):
+            elif row["token_kind"] == "sequence":
+                # v14.6: one row per sign of the sequence ('GIŠ + TUG₂')
+                for position, name in enumerate(row["resolved_name"].split(" + "), start=1):
+                    info = atomic_lookup.get(name)
+                    if info is None or not info["unicode_id"]:
+                        missing.setdefault(name, []).append(
+                            (row["word_id"], meta.get("provenance", ""), meta.get("period_index", "")))
+                    info = info or {"unicode_id": "", "sign_grapheme": ""}
+                    records.append({**base, "unicode_id": info["unicode_id"],
+                                    "sign_grapheme": info["sign_grapheme"],
+                                    "sign_trlitScien": row["resolved_name"],
+                                    "sign_phonetic": row["raw_atf_token"],
+                                    "is_compound": "COMPOUND",
+                                    "component_position": position})
+
+            elif row["token_kind"] in ("broken", "unreadable", "alternative"):   # v14.6
                 continue 
             elif row["token_kind"] == "numeral":
                 continue 

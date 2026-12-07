@@ -2,12 +2,206 @@
 # -*- coding: utf-8 -*-
 """
 Name: 07_parse_atf_to_tokens_v14.py (= 1_transferTrLit_Sign_v14.py)
+Description: Workflow Stage 1, Step 5 (part 1). ATF -> atf_tokens.csv
+             (one row per token) + warnings.csv (unresolved tokens).
+             v14.6 (normalization of sign names, block NORMALIZATION OF SIGN NAMES):
+             1. N1-N10: a sign name written in ATF (capitals, pipes, the
+                sign of a qualifier reading(SIGN)) is compared by its
+                normalized key (|UDxU+U+U| = |UD×(U.U.U)|, @aka / @pname of
+                osl.asl). A name that is not one sign but a sequence of signs
+                with known names (|GIŠ+TUG2|) becomes token_kind 'sequence':
+                resolved_name = 'GIŠ + TUG₂', one row per sign in Step 5.2.
+             2. N12: a reading of an OSL compound (attested compound
+                reading) wins over a name of the syllabaries that has no code
+                point; names of Uruk2 (archaic list) come last in simple_dict.
+             3. N13: a reading that is in no dictionary is looked up in the
+                @v values of osl.asl (only if exactly one sign has it).
+             4. Tokenizer: ASCII h, = h; glosses {{...}} are read as normal
+                text; a bracket group that stands alone, (x) or (...), is
+                unbracketed; '.' inside |...| and spaces inside (...) do not
+                cut a word; ';' is removed; ':' separates signs like '.';
+                numbers with '+' (1(diš)+n) and sexagesimal numbers (1:30)
+                are numerals; x| and |x are unreadable.
+             5. An editorial alternative a/b (ša/ta) is token_kind
+                'alternative': it is not counted as an unresolved token and
+                gets no sign in Step 5.2 (decision of the editor, not of the
+                scribe).
+Author: Aima, fixes prepared with Claude
+Date: 2026-12-07
+Version: 14.6
 """
 import csv
 import re
+import sys
 import unicodedata
 from pathlib import Path
 from collections import defaultdict
+
+
+# =============================================================================
+# v13.3 / v14.6: NORMALIZATION OF SIGN NAMES (same block in 06 and 07)
+# Rules N1-N10, N13 (see the workflow documentation, "normalization"):
+#   N1 indices: AŠ₂ = AŠ2, upper case      N2 pipes |...| dropped
+#   N3 ASCII x between signs = ×           N4 brackets dropped, + = . (UD×U+U+U)
+#   N5 + between whole signs = .           N6 ANx3 = 3×AN
+#   N7 c = š (DIC = DIŠ), sz = š, h, = h   N8 @aka / @pname of osl.asl
+#   N9 a sequence not found as a whole is split into its components
+#   N10 a component in capitals that is not a sign name is a reading (MUN)
+#   N13 a reading in no dictionary: @v of osl.asl, only if ONE sign has it
+# Ambiguous cases are never decided here: they stay visible in the warnings.
+# =============================================================================
+
+_snn_SUB_TO_DIGIT = str.maketrans("₀₁₂₃₄₅₆₇₈₉ₓ", "0123456789X")
+# names of additional_signs.txt such as C703 are list numbers, not ASCII ATF
+_snn_LIST_NUMBER_RE = re.compile(r"^(C|LAK|REC|ZATU|KWU|BAU|ELLES|ABZL|MZL|RSP)\d")
+
+
+def _snn_key(name: str) -> str:
+    """Comparable _snn_key of a sign name (rules N1-N7). Two names with the same
+    _snn_key are the same sign written in two notations."""
+    s = (name or "").strip().strip("|").translate(_snn_SUB_TO_DIGIT).upper()
+    if not s:
+        return ""
+    if not _snn_LIST_NUMBER_RE.match(s):
+        s = s.replace("SZ", "Š").replace("H,", "H")              # N7
+        s = re.sub(r"(?<![A-ZŠ])DIC(?![A-ZŠ])", "DIŠ", s)        # N7 (DIC = DIŠ)
+    # N3: ASCII x between two signs is the operator ×
+    s = re.sub(r"(?<=[A-ZŠŊṢṬ0-9)@])X(?=[A-ZŠŊṢṬ(0-9|])", "×", s)
+    # N6: repetition written after the sign (ANx3, ZA×4) -> before it (3×AN)
+    s = re.sub(r"(?<![A-ZŠ0-9@])([A-ZŠŊṢṬ]+[0-9]*)×([0-9])(?![0-9])", r"\2×\1", s)
+    # N4 / N5: no brackets, + = .
+    s = s.replace("(", "").replace(")", "").replace("+", ".")
+    return re.sub(r"\s+", "", s)
+
+
+def _snn_split_top(name: str) -> list:
+    """Components of a sign name at its top level (N9): '.' and '+' outside
+    brackets. |GIŠ+TUG2| -> [GIŠ, TUG2]; |UD×(U.U.U)| -> [UD×(U.U.U)]."""
+    s = (name or "").strip().strip("|")
+    parts, buf, depth = [], "", 0
+    for ch in s:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        # '+' after a '×' in the same segment belongs to the × argument
+        # (KA×ME+ME = |KA×(ME.ME)|, not KA×ME + ME)
+        if ch in ".+" and depth == 0 and not (ch == "+" and "×" in _snn_key(buf)):
+            if buf:
+                parts.append(buf)
+            buf = ""
+            continue
+        buf += ch
+    if buf:
+        parts.append(buf)
+    return parts
+
+
+def _snn_load_osl_aliases(path) -> dict:
+    """N8: alias name (@aka, @pname) -> name of the @sign / @form it belongs to."""
+    aliases, current = {}, None
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            m = re.match(r"^@(sign|form)([+-]?)\s+(\S+)", line)
+            if m:
+                current = None if m.group(2) == "-" else m.group(3)
+                continue
+            if line.startswith("@end sign"):
+                current = None
+                continue
+            m = re.match(r"^@(aka|pname)\s+(\S+)", line)
+            if m and current:
+                aliases.setdefault(m.group(2), current)
+    return aliases
+
+
+def _snn_load_osl_values(path) -> dict:
+    """N10 / N13: reading _snn_key (lower case, plain digits) -> list of OSL
+    sign / form names that have it as a @v value (deprecated @v- skipped)."""
+    values, current = defaultdict(list), None
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            m = re.match(r"^@(sign|form)([+-]?)\s+(\S+)", line)
+            if m:
+                current = None if m.group(2) == "-" else m.group(3)
+                continue
+            if line.startswith("@end sign"):
+                current = None
+                continue
+            m = re.match(r"^@v\s+(\S+)\s*$", line)
+            if m and current and not m.group(1).startswith("%"):
+                k = _snn_reading_key(m.group(1).rstrip("?"))
+                if current not in values[k]:
+                    values[k].append(current)
+    return values
+
+
+def _snn_reading_key(reading: str) -> str:
+    """Key of a reading: lower case, plain digits, ASCII ATF letters."""
+    s = (reading or "").strip().translate(_snn_SUB_TO_DIGIT).lower()
+    s = s.replace("sz", "š").replace("h,", "h").replace("ḫ", "h")
+    s = s.replace("s,", "ṣ").replace("t,", "ṭ").replace("ĝ", "ŋ").replace("j", "ŋ")
+    return s
+
+
+class _snn_NameResolver:
+    """Look-ups on the _snn_key. 'names' is any iterable of canonical sign names
+    (catalogue names first, then OSL names): the first name of a _snn_key wins."""
+
+    def __init__(self, names, aliases: dict, osl_values: dict):
+        self.by_key = {}
+        self.alias_of = {}                                  # N8, kept apart
+        for n in names:
+            k = _snn_key(n)
+            if k:
+                self.by_key.setdefault(k, n)
+        for alias, canon in aliases.items():                 # N8
+            k = _snn_key(alias)
+            if k:
+                self.by_key.setdefault(k, self.by_key.get(_snn_key(canon), canon))
+                self.alias_of.setdefault(k, canon)
+        self.values = osl_values
+
+    def alias(self, name: str):
+        """N8: the @sign / @form that has this name as @aka / @pname."""
+        return self.alias_of.get(_snn_key(name))
+
+    def name(self, name: str):
+        """Whole sign name -> canonical name (N1-N8), else None."""
+        return self.by_key.get(_snn_key(name))
+
+    def value(self, reading: str):
+        """Reading -> the only OSL sign with this value (N10 / N13), else None."""
+        cands = self.values.get(_snn_reading_key(reading), [])
+        if len(cands) == 1:
+            return self.by_key.get(_snn_key(cands[0]), cands[0])
+        return None
+
+    def component(self, part: str):
+        """One component: as a sign name, else as a reading in capitals (N10)."""
+        return self.name(part) or self.value(part)
+
+    def components(self, name: str):
+        """N9: list of canonical component names, or None if one of them
+        cannot be found. A name without '.' / '+' at top level gives None."""
+        parts = _snn_split_top(name)
+        if len(parts) < 2:
+            return None
+        out = []
+        for p in parts:
+            hit = self.component(p)
+            if not hit:
+                return None
+            out.append(hit)
+        return out
+
+
+# the block is used through one name, as if it were a module
+from types import SimpleNamespace as _NS
+snn = _NS(key=_snn_key, split_top=_snn_split_top, reading_key=_snn_reading_key,
+          load_osl_aliases=_snn_load_osl_aliases, load_osl_values=_snn_load_osl_values,
+          NameResolver=_snn_NameResolver)
+# ============================ end of the block ===============================
 
 # CONFIGURATION
 
@@ -27,6 +221,7 @@ DEFAULT_ATF = INPUTDATA / "1.downloadCorpusATF" / "OBP_full" / "practiceOBP_all.
 
 INPUT_CATALOGUE = OUT / "step4" / "sign_catalogue_v13.csv"
 INPUT_COMPOUND_TABLE = OUT / "step4" / "compound_form_reading_table_v13.csv"
+INPUT_OSL = UA / "6_osl.asl"                 # v14.6: N8 aliases, N13 OSL values
 
 OUTPUT_TOKENS_CSV = OUTPUT_DIR / "atf_tokens.csv"
 OUTPUT_WARNINGS_CSV = OUTPUT_DIR / "warnings.csv"
@@ -55,6 +250,9 @@ def normalize_name(s: str) -> str:
 # always wins (ṭi₂ = TI₂ in OSL, but ţi2 = HI in the syllabary).
 CEDILLA_MAP = str.maketrans({"ş": "ṣ", "Ş": "Ṣ", "ţ": "ṭ", "Ţ": "Ṭ"})
 FOLDED_SIMPLE = {}
+SYLL_NO_CODE = set()     # v14.6 (N12): syllabary names without code point
+CATALOGUE_NAMES = set()  # v14.6: every sign_name / osl_form of the catalogue
+RESOLVER = None          # v14.6: snn.NameResolver, built in main()
 
 
 def fold_emphatics(key: str) -> str:
@@ -94,6 +292,16 @@ def load_simple_dict(path: str) -> dict:
     d = {}
     with open(path, encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
+    # v14.6 (N12): names of Uruk2 (archaic list) come last, so that an Old
+    # Babylonian reading is never taken by an archaic sign name first
+    rows.sort(key=lambda r: r.get("sign_source", "") == "Uruk2")
+    CATALOGUE_NAMES.clear()
+    CATALOGUE_NAMES.update(n for r in rows for n in (r["sign_name"], r.get("osl_form", "")) if n)
+    SYLL_NO_CODE.clear()
+    SYLL_NO_CODE.update(r["sign_name"] for r in rows
+                        if r.get("sign_source", "OSL") != "OSL"
+                        and r["typePhonetic_Version"] == "Single Sign Reading"
+                        and not r["unicode_id"].strip())
     # v13: names registered as signs of their own (rows without osl_form)
     registered = {r["sign_name"] for r in rows if not r.get("osl_form")}
     if True:
@@ -162,6 +370,7 @@ ASCII_DIACRITIC_TABLE = [
     (r's"', "š"), (r'S"', "Š"),
     (r"t'", "ṭ"), (r"T'", "Ṭ"), (r't,', "ṭ"), (r'T,', "Ṭ"),
     (r"sz", "š"), (r"SZ", "Š"),
+    (r"h,", "h"), (r"H,", "H"),          # v14.6: ASCII ATF h, = ḫ (written h here)
 ]
 
 AT_MODIFIER_TABLE = [
@@ -173,7 +382,7 @@ AT_MODIFIER_TABLE = [
 INLINE_DOLLAR_COMMENT_RE = re.compile(r'\(\$.*?\$\)')
 # v14: [ ] < > << >> are NOT removed here any more; they are read as
 # editorial states in editorial_segments()
-UNWANTED_GLYPHS_RE = re.compile(r'["*?!]|⌜|⌝|#')
+UNWANTED_GLYPHS_RE = re.compile(r'["*?!;]|⌜|⌝|#')      # v14.6: ';' too
 
 
 def preprocess_line(raw: str) -> str:
@@ -183,6 +392,15 @@ def preprocess_line(raw: str) -> str:
 
     # inline ($ ... $) structural comments: remove
     line = INLINE_DOLLAR_COMMENT_RE.sub('', line)
+    # v14.6 (T2): glosses {{...}} are signs written on the tablet: read as
+    # normal text (the language shift %a inside is skipped later)
+    line = line.replace('{{', ' ').replace('}}', ' ')
+    # v14.6 (T3): a bracket group that stands alone, (x) or (...), is not a
+    # qualifier: its brackets are dropped
+    line = re.sub(r'(?<![\w|)\]⸣#!?*}])\(([^()]*)\)', r'\1', line)
+    # v14.6 (T1): '.' inside |...| belongs to the compound, not to the word
+    line = re.sub(r'\|[^|\s]+\|', lambda m: m.group(0).replace('.', '+'), line)
+    line = protect_bracket_spaces(line)
 
     for old, new in ASCII_DIACRITIC_TABLE:
         line = line.replace(old, new)
@@ -207,6 +425,20 @@ def preprocess_line(raw: str) -> str:
 
 
 MARKS = ("<<", ">>", "<", ">", "[", "]", "_")
+
+# v14.6 (T1): a space inside (...) does not cut a word: MIN(gu za)
+NBSP = "\u2063"   # invisible separator: not matched by \s
+
+
+def protect_bracket_spaces(line: str) -> str:
+    out, depth = [], 0
+    for ch in line:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        out.append(NBSP if ch == " " and depth > 0 else ch)
+    return "".join(out)
 
 
 def mark_parts(word: str, state: dict) -> tuple:
@@ -242,7 +474,7 @@ def mark_parts(word: str, state: dict) -> tuple:
             state["restored"] = ch == "["; i += 1; continue
         if ch == "_":
             state["logo"] = not state["logo"]; i += 1; continue
-        if ch in "-.":
+        if ch in "-.:":                     # v14.6: ':' like '.'
             close_part(ch); i += 1; continue
         buf += ch
         for k, v in state.items():          # union of flags over the part
@@ -301,7 +533,7 @@ def split_word_into_parts(word: str) -> tuple:
     """Splits one space-delimited word on both '-' and '.' together,
     preserving the original separators so a matched span can be
     reconstructed byte-for-byte from the source text."""
-    pieces = re.split(r'([-.])', word)
+    pieces = re.split(r'([-.:])', word)        # v14.6: ':' like '.' 
     parts = pieces[0::2]
     seps = pieces[1::2]
     return parts, seps
@@ -463,6 +695,34 @@ def lookup_sign_name(name: str):
         for key in (normalize_name(cand), normalize_name("|" + cand.strip("|") + "|")):
             if key in NAME_INDEX:
                 return NAME_INDEX[key]
+    if RESOLVER is None:
+        return None
+    # v14.6 N1-N8: the normalized key, then the @aka / @pname of osl.asl;
+    # N10: a name in capitals that is a reading (MUŠ2, GAG, US2)
+    hits = [RESOLVER.name(name), RESOLVER.alias(name), RESOLVER.value(name)]
+    for hit in hits:
+        if hit and normalize_name(hit) in NAME_INDEX:
+            return NAME_INDEX[normalize_name(hit)]
+    # a sign of the catalogue without readings and without code point
+    # (SUKUD, |KASKAL.LAK764|): identified, Step 5.2 lists it in the warnings
+    for hit in hits:
+        if hit and hit in CATALOGUE_NAMES:
+            return hit, "atomic"
+    # v14.6 N9 / N10: a sequence of known signs (|GIŠ+TUG2| = GIŠ + TUG₂)
+    comps = RESOLVER.components(name)
+    if comps and all(normalize_name(c) in NAME_INDEX for c in comps):
+        return " + ".join(NAME_INDEX[normalize_name(c)][0] for c in comps), "sequence"
+    return None
+
+
+def lookup_osl_value(reading: str):
+    """v14.6 N13: a reading in no dictionary -> the only OSL sign that has it
+    as @v value, if this sign is in the catalogue. Returns (name, kind) or None."""
+    if RESOLVER is None:
+        return None
+    hit = RESOLVER.value(reading)
+    if hit and normalize_name(hit) in NAME_INDEX:
+        return NAME_INDEX[normalize_name(hit)]
     return None
 
 
@@ -494,8 +754,12 @@ def resolve_single_piece(text: str, simple_dict: dict, attested_dict: dict,
     if is_broken_marker(text):
         return text, "broken", ""
     # v14: unreadable sign, numerals inside words, bare digits
-    if text.lower() in ("x", "(x)"):
+    # v14.6: also x| and |x (a pipe left by a broken compound)
+    if text.lower().strip("|") in ("x", "(x)"):
         return "X", "unreadable", ""
+    # v14.6: editorial alternative a/b (ša/ta): no decision of the scribe
+    if "/" in text and not re.fullmatch(r"\d+/\d+(\(.+\))?", text):
+        return text, "alternative", ""
     if is_numeral(text) or re.fullmatch(r"\d+(/\d+)?", text) or \
             re.fullmatch(r"[n\d+/]+\([^()]+\)", text):      # n+1(aš), 1/2
         return text, "numeral", ""
@@ -507,7 +771,18 @@ def resolve_single_piece(text: str, simple_dict: dict, attested_dict: dict,
         if hit:
             return hit[0], hit[1], "QUALIFIER"
         return text, "unresolved", ""
+    # v14.6: SIGN(lower-case gloss), e.g. MIN(gu za) of the lexical lists:
+    # the sign before the brackets is what is written
+    if m and m.group(1)[:1].isupper() and not m.group(2)[:1].isupper():
+        hit = lookup_sign_name(m.group(1))
+        if hit:
+            return hit[0], hit[1], "QUALIFIER"
     norm = normalize_name(text)
+    # v14.6 N12: a syllabary name without code point does not hide the
+    # attested reading of an OSL compound (babila₂ -> |KA₂.AN.RA|)
+    if norm in simple_dict and simple_dict[norm] in SYLL_NO_CODE and norm in attested_dict:
+        cf = attested_dict[norm]
+        return cf, "compound", source_by_form.get(cf, "")
     if norm in simple_dict:
         return simple_dict[norm], "atomic", ""
     if norm in attested_dict:
@@ -522,6 +797,10 @@ def resolve_single_piece(text: str, simple_dict: dict, attested_dict: dict,
         hit = lookup_sign_name(text)
         if hit:
             return hit[0], hit[1], ""
+    # v14.6 N13: the @v values of osl.asl (only one sign has the reading)
+    hit = lookup_osl_value(text)
+    if hit:
+        return hit[0], hit[1], "OSL_VALUE"
     return text, "unresolved", ""
 
 
@@ -530,6 +809,9 @@ def resolve_single_piece(text: str, simple_dict: dict, attested_dict: dict,
 # ─────────────────────────────────────────────────────────────────────────────
 
 NUMERAL_RE = re.compile(r"^n?\d*(/\d+)?\([\w@'~]+\)$", re.UNICODE)
+NUMERAL_PART = r"(\(?n\)?|\d+(/\d+)?)(\([\w@'~]+\))?"
+NUMERAL_SUM_RE = re.compile(NUMERAL_PART + r"(\+" + NUMERAL_PART + r")+(\+…)?", re.UNICODE)
+SEXAGESIMAL_RE = re.compile(r"\d+(:\d+)+")
 
 
 def is_broken_marker(word: str) -> bool:
@@ -549,7 +831,10 @@ def is_numeral(word: str) -> bool:
     counting-system notation, not phonetic sign content, and are never
     looked up in the sign dictionaries. 'n' alone is the ORACC convention
     for an indeterminate/illegible quantity."""
-    return word == "n" or bool(NUMERAL_RE.match(word))
+    # v14.6 (T5): numbers joined by '+' (1(diš)+n, 2(u)+3(diš)) and the
+    # sexagesimal notation of the editor (1:30, 2:7:30)
+    return word == "n" or bool(NUMERAL_RE.match(word)) or \
+        bool(NUMERAL_SUM_RE.fullmatch(word)) or bool(SEXAGESIMAL_RE.fullmatch(word))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -591,7 +876,7 @@ def process_atf_text(text: str, simple_dict: dict, attested_dict: dict,
             continue
 
         cleaned = preprocess_line(content)
-        plain = re.sub(r"[_\[\]<>]", "", cleaned)   # txt mirror without marks
+        plain = re.sub(r"[_\[\]<>]", "", cleaned).replace(NBSP, " ")   # txt mirror without marks
         txt_lines.append(f"{line_num}\t{plain}")
         state = {"logo": False, "restored": False, "supplied": False,
                  "superfluous": False}   # all regions closed at line start
@@ -606,17 +891,21 @@ def process_atf_text(text: str, simple_dict: dict, attested_dict: dict,
             # '~' = repetition mark of bilingual lists
             if raw_word in ("=", "~") or re.fullmatch(r"%[a-z][a-z0-9-]*", raw_word):
                 continue
+            # v14.6: a word of marks only ($, /, ', :, %) is not a token
+            if re.fullmatch(r"[$/'%:,()\u2063]+", raw_word):
+                continue
+            raw_word = raw_word.replace(NBSP, " ")
             # v14: determinatives first (also restored ones), then marks
             no_det, dets = strip_determinatives(raw_word)
             det_str = ";".join(d.strip("{}").strip("[]<>_") for d in dets)
             word, part_flags = mark_parts(no_det, state)
             # drop empty pieces left by adjacent determinatives
-            word = re.sub(r"[-.]{2,}", "-", word).strip("-.")
+            word = re.sub(r"[-.:]{2,}", "-", word).strip("-.:")
             if not word:
                 continue  # a bare determinative with nothing else - nothing to tokenize
-            if len(re.split(r"[-.]", word)) != len(part_flags):
+            if len(re.split(r"[-.:]", word)) != len(part_flags):
                 part_flags = [union_flags(part_flags, (0, len(part_flags)))] * \
-                    len(re.split(r"[-.]", word))      # safety: keep alignment
+                    len(re.split(r"[-.:]", word))      # safety: keep alignment
             word_counter += 1
             word_id = f"{p_number}_{word_counter}"
             whole = union_flags(part_flags, (0, len(part_flags)))
@@ -664,7 +953,7 @@ def process_atf_text(text: str, simple_dict: dict, attested_dict: dict,
                             "p_number": p_number, "line_num": line_num, "word_id": word_id,
                             "raw_atf_token": tok["text"], "resolved_name": resolved,
                             "token_kind": kind,
-                            "confidence": "attested" if kind in ("atomic", "compound") else "",
+                            "confidence": "attested" if kind in ("atomic", "compound", "sequence") else "",
                             "source": source,
                             "determinative": det_str, "underscore_region": region,
                         "editorial_state": editorial,
@@ -679,6 +968,15 @@ def main(atf_folder: str):
     simple_dict = load_simple_dict(INPUT_CATALOGUE)
     attested_dict, inferred_dict, source_by_form = load_compound_dicts(INPUT_COMPOUND_TABLE)
     NAME_INDEX.update(build_name_index(INPUT_CATALOGUE))   # v14
+    # v14.6: resolver of the normalized names (catalogue names first, then OSL)
+    global RESOLVER
+    if Path(INPUT_OSL).exists():
+        RESOLVER = snn.NameResolver([c for c, _ in NAME_INDEX.values()],
+                                    snn.load_osl_aliases(INPUT_OSL),
+                                    snn.load_osl_values(INPUT_OSL))
+        print(f"  v14.6 normalized names: {len(RESOLVER.by_key)} keys ({INPUT_OSL.name})")
+    else:
+        print(f"  [WARN] {INPUT_OSL} not found: rules N8 and N13 are off")
     PLACEHOLDER_FORMS.update(load_placeholder_forms(INPUT_CATALOGUE))   # v14.4
     print(f"  compound forms with a placeholder component: {len(PLACEHOLDER_FORMS)}")
     print(f"  sign-name index: {len(NAME_INDEX)} names")
@@ -729,6 +1027,10 @@ def main(atf_folder: str):
     n_unresolved = sum(1 for r in all_token_rows if r["token_kind"] == "unresolved")
     n_unreadable = sum(1 for r in all_token_rows if r["token_kind"] == "unreadable")
     print(f"  unreadable (x): {n_unreadable}")
+    for k in ("sequence", "alternative"):                     # v14.6
+        print(f"  {k}: {sum(1 for r in all_token_rows if r['token_kind'] == k)}")
+    print(f"  resolved by OSL value (N13): "
+          f"{sum(1 for r in all_token_rows if r['source'] == 'OSL_VALUE')}")
     print(f"\n  compound: {n_compound}, atomic: {n_atomic}, unresolved: {n_unresolved}")
 
 

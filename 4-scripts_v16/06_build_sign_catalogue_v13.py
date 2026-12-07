@@ -34,21 +34,207 @@ Description: Workflow Stage 1, Step 4. Builds the full sign catalogue
                 ('Syllabary Name Of OSL Compound'), so that it no longer hides
                 the compound reading from the parser.
              Everything else is unchanged.
+             v13.3 (normalization of sign names, block NORMALIZATION OF SIGN NAMES):
+             a name from the syllabaries (Syllabary_CM, Uruk2, additional
+             signs) that is still without a code point after the v13 link is
+             linked to OSL a second time, by the comparable KEY of the name
+             (rules N1-N8: AŠ2 = AŠ₂, UD×U+U+U = |UD×(U.U.U)|, ANx3 = 3×AN,
+             DIC = DIŠ, @aka / @pname of osl.asl), in this order:
+               a. the key is an OSL sign or form: its code point is used, or,
+                  for a compound without own code (|KA.AN.RA|), the row
+                  becomes 'Syllabary Name Of OSL Compound';
+               b. the readings of the row are OSL values of exactly ONE sign
+                  (udru, imgaga -> |ZIZ₂.A.AN|): the same;
+               c. N9: the name is a sequence whose components all have a
+                  code point (GU2.UN, LU.SU): the row is replaced by the
+                  component rows of a compound, and its readings are added
+                  to compound_form_reading_table (source SYLLABARY_CM).
+             Every new link is listed in syllabary_osl_links_v13_3.csv, for
+             review (the identity follows OSL: AŠ₂ -> ZIZ₂, LU -> LU₂ ...).
+             compound_form_reading_table is now written after this link.
 Author: Aima, fixes prepared with Claude
-Date: 2026-11-22
-Version: 13.2 (automatic fixes of the manual check, see
+Date: 2026-12-07
+Version: 13.3 (v13.2: automatic fixes of the manual check, see
          manual_check_v2/00_WORKFLOW.md: P01 component looked up with its
          modifier among the @form entries; P02 a @form named like a @sign with
          its own code point takes that code point, and keeps its own @v
          readings instead of the parent's Diri/OGSL readings; P03b @v of all
          entries of the same name; P04 'nested in longer form' matched on
-         whole components)
+         whole components. v13.3: normalization of syllabary names, see above)
 """
 
 import csv
 import json
 import re
+import sys
 from collections import defaultdict, Counter
+from pathlib import Path
+
+
+# =============================================================================
+# v13.3 / v14.6: NORMALIZATION OF SIGN NAMES (same block in 06 and 07)
+# Rules N1-N10, N13 (see the workflow documentation, "normalization"):
+#   N1 indices: AŠ₂ = AŠ2, upper case      N2 pipes |...| dropped
+#   N3 ASCII x between signs = ×           N4 brackets dropped, + = . (UD×U+U+U)
+#   N5 + between whole signs = .           N6 ANx3 = 3×AN
+#   N7 c = š (DIC = DIŠ), sz = š, h, = h   N8 @aka / @pname of osl.asl
+#   N9 a sequence not found as a whole is split into its components
+#   N10 a component in capitals that is not a sign name is a reading (MUN)
+#   N13 a reading in no dictionary: @v of osl.asl, only if ONE sign has it
+# Ambiguous cases are never decided here: they stay visible in the warnings.
+# =============================================================================
+
+_snn_SUB_TO_DIGIT = str.maketrans("₀₁₂₃₄₅₆₇₈₉ₓ", "0123456789X")
+# names of additional_signs.txt such as C703 are list numbers, not ASCII ATF
+_snn_LIST_NUMBER_RE = re.compile(r"^(C|LAK|REC|ZATU|KWU|BAU|ELLES|ABZL|MZL|RSP)\d")
+
+
+def _snn_key(name: str) -> str:
+    """Comparable _snn_key of a sign name (rules N1-N7). Two names with the same
+    _snn_key are the same sign written in two notations."""
+    s = (name or "").strip().strip("|").translate(_snn_SUB_TO_DIGIT).upper()
+    if not s:
+        return ""
+    if not _snn_LIST_NUMBER_RE.match(s):
+        s = s.replace("SZ", "Š").replace("H,", "H")              # N7
+        s = re.sub(r"(?<![A-ZŠ])DIC(?![A-ZŠ])", "DIŠ", s)        # N7 (DIC = DIŠ)
+    # N3: ASCII x between two signs is the operator ×
+    s = re.sub(r"(?<=[A-ZŠŊṢṬ0-9)@])X(?=[A-ZŠŊṢṬ(0-9|])", "×", s)
+    # N6: repetition written after the sign (ANx3, ZA×4) -> before it (3×AN)
+    s = re.sub(r"(?<![A-ZŠ0-9@])([A-ZŠŊṢṬ]+[0-9]*)×([0-9])(?![0-9])", r"\2×\1", s)
+    # N4 / N5: no brackets, + = .
+    s = s.replace("(", "").replace(")", "").replace("+", ".")
+    return re.sub(r"\s+", "", s)
+
+
+def _snn_split_top(name: str) -> list:
+    """Components of a sign name at its top level (N9): '.' and '+' outside
+    brackets. |GIŠ+TUG2| -> [GIŠ, TUG2]; |UD×(U.U.U)| -> [UD×(U.U.U)]."""
+    s = (name or "").strip().strip("|")
+    parts, buf, depth = [], "", 0
+    for ch in s:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        # '+' after a '×' in the same segment belongs to the × argument
+        # (KA×ME+ME = |KA×(ME.ME)|, not KA×ME + ME)
+        if ch in ".+" and depth == 0 and not (ch == "+" and "×" in _snn_key(buf)):
+            if buf:
+                parts.append(buf)
+            buf = ""
+            continue
+        buf += ch
+    if buf:
+        parts.append(buf)
+    return parts
+
+
+def _snn_load_osl_aliases(path) -> dict:
+    """N8: alias name (@aka, @pname) -> name of the @sign / @form it belongs to."""
+    aliases, current = {}, None
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            m = re.match(r"^@(sign|form)([+-]?)\s+(\S+)", line)
+            if m:
+                current = None if m.group(2) == "-" else m.group(3)
+                continue
+            if line.startswith("@end sign"):
+                current = None
+                continue
+            m = re.match(r"^@(aka|pname)\s+(\S+)", line)
+            if m and current:
+                aliases.setdefault(m.group(2), current)
+    return aliases
+
+
+def _snn_load_osl_values(path) -> dict:
+    """N10 / N13: reading _snn_key (lower case, plain digits) -> list of OSL
+    sign / form names that have it as a @v value (deprecated @v- skipped)."""
+    values, current = defaultdict(list), None
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            m = re.match(r"^@(sign|form)([+-]?)\s+(\S+)", line)
+            if m:
+                current = None if m.group(2) == "-" else m.group(3)
+                continue
+            if line.startswith("@end sign"):
+                current = None
+                continue
+            m = re.match(r"^@v\s+(\S+)\s*$", line)
+            if m and current and not m.group(1).startswith("%"):
+                k = _snn_reading_key(m.group(1).rstrip("?"))
+                if current not in values[k]:
+                    values[k].append(current)
+    return values
+
+
+def _snn_reading_key(reading: str) -> str:
+    """Key of a reading: lower case, plain digits, ASCII ATF letters."""
+    s = (reading or "").strip().translate(_snn_SUB_TO_DIGIT).lower()
+    s = s.replace("sz", "š").replace("h,", "h").replace("ḫ", "h")
+    s = s.replace("s,", "ṣ").replace("t,", "ṭ").replace("ĝ", "ŋ").replace("j", "ŋ")
+    return s
+
+
+class _snn_NameResolver:
+    """Look-ups on the _snn_key. 'names' is any iterable of canonical sign names
+    (catalogue names first, then OSL names): the first name of a _snn_key wins."""
+
+    def __init__(self, names, aliases: dict, osl_values: dict):
+        self.by_key = {}
+        self.alias_of = {}                                  # N8, kept apart
+        for n in names:
+            k = _snn_key(n)
+            if k:
+                self.by_key.setdefault(k, n)
+        for alias, canon in aliases.items():                 # N8
+            k = _snn_key(alias)
+            if k:
+                self.by_key.setdefault(k, self.by_key.get(_snn_key(canon), canon))
+                self.alias_of.setdefault(k, canon)
+        self.values = osl_values
+
+    def alias(self, name: str):
+        """N8: the @sign / @form that has this name as @aka / @pname."""
+        return self.alias_of.get(_snn_key(name))
+
+    def name(self, name: str):
+        """Whole sign name -> canonical name (N1-N8), else None."""
+        return self.by_key.get(_snn_key(name))
+
+    def value(self, reading: str):
+        """Reading -> the only OSL sign with this value (N10 / N13), else None."""
+        cands = self.values.get(_snn_reading_key(reading), [])
+        if len(cands) == 1:
+            return self.by_key.get(_snn_key(cands[0]), cands[0])
+        return None
+
+    def component(self, part: str):
+        """One component: as a sign name, else as a reading in capitals (N10)."""
+        return self.name(part) or self.value(part)
+
+    def components(self, name: str):
+        """N9: list of canonical component names, or None if one of them
+        cannot be found. A name without '.' / '+' at top level gives None."""
+        parts = _snn_split_top(name)
+        if len(parts) < 2:
+            return None
+        out = []
+        for p in parts:
+            hit = self.component(p)
+            if not hit:
+                return None
+            out.append(hit)
+        return out
+
+
+# the block is used through one name, as if it were a module
+from types import SimpleNamespace as _NS
+snn = _NS(key=_snn_key, split_top=_snn_split_top, reading_key=_snn_reading_key,
+          load_osl_aliases=_snn_load_osl_aliases, load_osl_values=_snn_load_osl_values,
+          NameResolver=_snn_NameResolver)
+# ============================ end of the block ===============================
 
 # CONFIGURATION
 # --- Paths (relative to the repository: research-thesis/<scripts folder>/<this file>) ---
@@ -110,6 +296,8 @@ def check_inputs():
 
 OUTPUT_COMPOUND_TABLE = OUTPUT_DIR / "compound_form_reading_table_v13.csv"
 OUTPUT_CONFLICTS = OUTPUT_DIR / "osl_reading_conflicts_v13.csv"
+# v13.3: every syllabary name linked to OSL by the normalized key (review file)
+OUTPUT_LINKS = OUTPUT_DIR / "syllabary_osl_links_v13_3.csv"
 OUTPUT_V8 = OUTPUT_DIR / "sign_catalogue_v13.csv"
 
 SUBSCRIPT_TO_ASCII = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
@@ -765,6 +953,134 @@ def link_syllabary_rows(v8_rows, entity_v_index, reading_by_form, unicode_ref):
     return linked
 
 
+def link_syllabary_rows_normalized(v8_rows, entity_v_index, reading_by_form,
+                                   unicode_ref, osl_path):
+    """v13.3: second link of the syllabary names that are still without a
+    code point, by the normalized key of the name (block NORMALIZATION OF SIGN NAMES).
+    Order: a. name = OSL sign / form; b. readings = values of exactly one
+    OSL sign; c. N9 split into components with code points.
+    Returns (new_rows, new_table_rows, review_rows, counter); the rows that
+    are replaced by components (c) are removed from v8_rows in place."""
+    aliases = snn.load_osl_aliases(osl_path)
+    osl_values = snn.load_osl_values(osl_path)
+    resolver = snn.NameResolver(list(entity_v_index), aliases, osl_values)
+    compound_forms = set(reading_by_form)
+    # code points of the OSL rows of the catalogue itself. entity_v_index is
+    # not enough: a @form with the same name as a @sign (DE₂, AŠ@t) replaces
+    # the header of the @sign there, and the @form has no code of its own
+    row_code = {}
+    for r in v8_rows:
+        uid = r["unicode_id"].replace(" [unverified]", "").strip()
+        if r["sign_source"] == "OSL" and uid in unicode_ref and \
+                r["sign_structure"] in ("atomic", "atomic_with_decompositions"):
+            row_code.setdefault(r.get("osl_form") or r["sign_name"], uid)
+
+    def own_code(name):
+        uid = entity_v_index.get(name, {}).get("own_uid", "")
+        return uid if uid in unicode_ref else row_code.get(name, "")
+
+    def ucun(name, uid):
+        return entity_v_index.get(name, {}).get("ucun", "") or unicode_ref.get(uid, "")
+
+    def target_of(osl_name):
+        """('code', uid) / ('compound', form) / None for one OSL entity."""
+        if not osl_name:
+            return None
+        uid = own_code(osl_name)
+        if uid:
+            return ("code", uid)
+        if osl_name in compound_forms:
+            return ("compound", osl_name)
+        return None
+
+    def apply(r, osl_name, target, method, review):
+        kind, value = target
+        if kind == "code":
+            r["unicode_id"], r["sign_grapheme"] = value, ucun(osl_name, value)
+            r["structural_hint"] = f"unicode_via_{method}"
+        else:
+            r["typePhonetic_Version"] = "Syllabary Name Of OSL Compound"
+            r["compound_form"] = value
+            r["structural_hint"] = f"osl_compound_via_{method}"
+        review.append({"syllabary_name": r["sign_name"], "sign_source": r["sign_source"],
+                       "method": method, "osl_sign": osl_name,
+                       "unicode_id": value if kind == "code" else "",
+                       "readings": r["phonetic_version"][:120],
+                       "same_name_in_osl": "yes" if snn.key(osl_name) == snn.key(r["sign_name"])
+                       else "NO: check the identity"})
+
+    review, new_rows, new_table, removed = [], [], [], set()
+    counter = Counter()
+    for i, r in enumerate(v8_rows):
+        if r["sign_source"] == "OSL" or r["unicode_id"] or \
+                r["typePhonetic_Version"] != "Single Sign Reading":
+            continue
+        name = r["sign_name"]
+        # a. the name itself (N1-N8)
+        osl_name = resolver.name(name)
+        target = target_of(osl_name)
+        if not target and resolver.alias(name):         # N8: @aka / @pname
+            osl_name = resolver.alias(name)
+            target = target_of(osl_name)
+        if target:
+            apply(r, osl_name, target, "osl_name_norm", review)
+            counter["a_name"] += 1
+            continue
+        # b. the readings: values of exactly one OSL entity
+        owner_sets = []
+        for v in r["phonetic_version"].split("|"):
+            owners = osl_values.get(snn.reading_key(v.strip()), [])
+            if owners:
+                owner_sets.append(set(owners))
+        common = set.intersection(*owner_sets) if owner_sets else set()
+        if len(common) == 1:
+            osl_name = next(iter(common))
+            target = target_of(osl_name)
+            # a NAME of several signs must have as many components as the OSL
+            # sign: a link BI.AŠ2.A.AN -> |ZIZ₂.A.AN| would lose a sign in the
+            # counts. A one-word name (ENGIZ of Uruk2) is a label of the sign.
+            n_parts = len(snn.split_top(name))
+            if target and n_parts > 1 and len(snn.split_top(osl_name)) != n_parts:
+                target = None
+                counter["b_rejected_other_length"] += 1
+            if target:
+                apply(r, osl_name, target, "osl_reading", review)
+                counter["b_readings"] += 1
+                continue
+        # c. N9: a sequence whose components all have a code point
+        comps = resolver.components(name)
+        if comps and all(own_code(c) for c in comps):
+            uids = [own_code(c) for c in comps]
+            glyphs = [ucun(c, u) for c, u in zip(comps, uids)]
+            for pos, (uid, glyph) in enumerate(zip(uids, glyphs), start=1):
+                new_rows.append({**r, "unicode_id": uid, "sign_grapheme": glyph,
+                                 "sign_structure": "compound",
+                                 "structural_hint": "syllabary_sequence_split",
+                                 "component_position": str(pos), "osl_form": "",
+                                 "sign_type": "Type_2", "compound_form": name,
+                                 "compound_grapheme": "".join(glyphs),
+                                 "compound_unicode": "; ".join(uids),
+                                 "typePhonetic_Version": "Attested Compound Reading"})
+            readings = [v.strip() for v in r["phonetic_version"].split("|") if v.strip()]
+            new_table.append({"compound_form": name,
+                              "compound_form_normalized": normalize_name(name),
+                              "PhoneticVersion_Compound": "|".join(readings),
+                              "reading_status": "ATTESTED_DIRECT",
+                              "reading_source": "SYLLABARY_CM", "nested_in_forms": "",
+                              "component_reading_inferred": ""})
+            review.append({"syllabary_name": name, "sign_source": r["sign_source"],
+                           "method": "N9_split", "osl_sign": " + ".join(comps),
+                           "unicode_id": "; ".join(uids),
+                           "readings": r["phonetic_version"][:120],
+                           "same_name_in_osl": "split"})
+            removed.add(i)
+            counter["c_split"] += 1
+            continue
+        counter["still_without_code"] += 1
+    v8_rows[:] = [r for i, r in enumerate(v8_rows) if i not in removed]
+    return new_rows, new_table, review, counter
+
+
 def build_v8_rows(sign_rows, status_by_form, reading_by_form, diri_readings, ogsl_readings):
     v8_rows = []
     covered_names = set()
@@ -867,6 +1183,24 @@ def main():
     print(f"  {len(ogsl_readings)} distinct sign sequences with attested OGSL readings")
     table_rows, status_by_form, reading_by_form = build_compound_table(
         sign_rows, entity_v_index, name_to_readings, diri_readings, ogsl_readings)
+
+    print(f"\n[Step 4] Building {OUTPUT_V8}")
+    v8_rows, covered_names = build_v8_rows(sign_rows, status_by_form, reading_by_form, diri_readings, ogsl_readings)
+    v8_rows += build_syllabary_only_rows(INPUT_SYLLABARY, covered_names)
+    # v13: OSL @v values fill gaps; syllabary names linked to OSL signs
+    conflicts = add_osl_values(v8_rows, entity_v_index)
+    linked = link_syllabary_rows(v8_rows, entity_v_index, reading_by_form, unicode_ref)
+    # v13.3: second link by the normalized key (block NORMALIZATION OF SIGN NAMES)
+    new_rows, new_table, review, linked2 = link_syllabary_rows_normalized(
+        v8_rows, entity_v_index, reading_by_form, unicode_ref, INPUT_ASL)
+    v8_rows += new_rows
+    table_rows += new_table
+    write_csv(review, OUTPUT_LINKS, ["syllabary_name", "sign_source", "method", "osl_sign",
+                                     "unicode_id", "readings", "same_name_in_osl"])
+    print(f"  v13.3 normalized link of syllabary names: {dict(linked2)} -> {OUTPUT_LINKS}")
+
+    # v13.3: the compound table is written after the link (it now also holds
+    # the syllabary sequences split by N9)
     write_csv(table_rows, OUTPUT_COMPOUND_TABLE, list(table_rows[0].keys()))
     stats = Counter(r["reading_status"] for r in table_rows)
     src_stats = Counter(r["reading_source"] for r in table_rows if r["reading_source"])
@@ -875,13 +1209,6 @@ def main():
           f"NONE {stats['NO_ATTESTED_READING']}")
     print(f"    via OSL: {src_stats['OSL']}, via DIRI: {src_stats['DIRI']}, "
           f"via OGSL: {src_stats['OGSL']}, via SYLLABARY_CM: {src_stats['SYLLABARY_CM']}")
-
-    print(f"\n[Step 4] Building {OUTPUT_V8}")
-    v8_rows, covered_names = build_v8_rows(sign_rows, status_by_form, reading_by_form, diri_readings, ogsl_readings)
-    v8_rows += build_syllabary_only_rows(INPUT_SYLLABARY, covered_names)
-    # v13: OSL @v values fill gaps; syllabary names linked to OSL signs
-    conflicts = add_osl_values(v8_rows, entity_v_index)
-    linked = link_syllabary_rows(v8_rows, entity_v_index, reading_by_form, unicode_ref)
     write_csv(conflicts, OUTPUT_CONFLICTS, ["reading", "osl_sign", "catalogue_sign"])
     n_added = sum(1 for r in v8_rows if r.get("osl_v_added"))
     n_values = sum(len(r["osl_v_added"].split("|")) for r in v8_rows if r.get("osl_v_added"))
