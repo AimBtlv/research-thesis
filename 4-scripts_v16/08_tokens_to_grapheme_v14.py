@@ -3,7 +3,6 @@
 """
 Name: 08_tokens_to_grapheme_v14.py (= 2_txt_to_grapheme_v14.py)
 
-
 """
 
 import csv
@@ -494,6 +493,8 @@ def process_tokens(tokens_path: str, atomic_lookup: dict, compound_components: d
                 # GIŠ + TUG₂ + PI + AN + |ŠE.NAGA|) gives its own components
                 signs = []
                 for name in row["resolved_name"].split(" + "):
+                    if name == "X":
+                        continue          # v14.8: unreadable member (|PA+X|), like 'x'
                     if name in compound_components and name not in atomic_lookup:
                         signs += [(name, uid, glyph) for _, uid, glyph in compound_components[name]]
                     else:
