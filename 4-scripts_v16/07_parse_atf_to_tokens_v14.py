@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 Name: 07_parse_atf_to_tokens_v14.py (= 1_transferTrLit_Sign_v14.py)
+
 """
 import csv
 import re
@@ -365,13 +366,16 @@ def preprocess_line(raw: str) -> str:
 
     # inline ($ ... $) structural comments: remove
     line = INLINE_DOLLAR_COMMENT_RE.sub('', line)
+    # v14.8 (T6): <(...)> is IMPLICIT text of the editor (what a ditto sign
+    # MIN repeats, MIN<(gu-un ni-sa-nu)>): not written on the tablet, removed
+    line = re.sub(r'<\([^<>]*?\)>', ' ', line)
     # v14.6 (T2): glosses {{...}} are signs written on the tablet: read as
     # normal text (the language shift %a inside is skipped later)
     line = line.replace('{{', ' ').replace('}}', ' ')
     # v14.6 (T3): a bracket group that stands alone, (x) or (...), is not a
     # qualifier: its brackets are dropped
-    # (v14.7: not after < + . % & ×: MIN<(gu za)>, |(ŠIR.LU.SU)%(ŠIR.LU.SU)|)
-    line = re.sub(r'(?<![\w|)\]⸣#!?*}<+.%&×])\(([^()]*)\)', r'\1', line)
+    # (v14.7: not after + . % & ×: |(ŠIR.LU.SU)%(ŠIR.LU.SU)|)
+    line = re.sub(r'(?<![\w|)\]⸣#!?*}+.%&×])\(([^()]*)\)', r'\1', line)
     # v14.6 (T1): '.' inside |...| belongs to the compound, not to the word
     line = re.sub(r'\|[^|\s]+\|', lambda m: m.group(0).replace('.', '+'), line)
     line = protect_bracket_spaces(line)
