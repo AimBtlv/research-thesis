@@ -2,52 +2,6 @@
 # -*- coding: utf-8 -*-
 """
 Name: 08_tokens_to_grapheme_v14.py (= 2_txt_to_grapheme_v14.py)
-Description: Workflow Stage 1, Step 5 (part 2). atf_tokens.csv -> grapheme.csv
-             (one row per sign occurrence) + warnings_grapheme.csv.
-             v13 changes (everything else as in v12):
-             1. Simple signs are looked up under the same identity as in
-                part 1 v13: a registered variant under its own name (MAŠ₂ ->
-                U+12227), otherwise under the parent name; parent names stay
-                available as a fallback key.
-             2. sign_type uses the new column 'underscore_region' of
-                atf_tokens.csv: 'sumerogram' -> LOGO, 'akkadian' -> SYLL;
-                only tokens outside underscores keep the letter-case rule
-                (still an open question for Sumerian texts).
-             v14 changes (on top of v13):
-             3. New column 'editorial_state' copied from atf_tokens.csv
-                (restored / supplied / superfluous): rows are kept, Stage 2
-                decides whether to count them.
-             4. token_kind 'unreadable' (x) is skipped like 'broken': an
-                unreadable sign has no identity and no reading.
-             v14.2 changes:
-             5. Default input: the whole OB corpus (practiceOBP_all.atf) and
-                ONE CDLI catalogue CSV for the metadata
-                (allOBP_metadata_16911.csv); a folder of artifacts_*.csv
-                files is still accepted.
-             6. The fallback metadata reader (ATF header lines) splits a file
-                with many tablets at its '&P...' lines.
-             v14.4 changes:
-             7. sign_type of simple signs is decided BY LANGUAGE AND CONTEXT
-                with the rules of the gold standard (08a_function_layer.py,
-                08b_goldlib.py): Sumerian verbal prefixes, roots, suffixes,
-                divine names, Akkadian words inside Sumerian texts, _..._,
-                gloss, lexical classifiers. The letter-case rule is only a
-                fallback (language of the tablet unknown, or token not
-                aligned with the gold-rule signs).
-             8. New columns: sign_function (LOGO / SYLL / DET / NUM /
-                UNCLEAR, for every row, compounds included), function_rule,
-                function_needs_check, line_ref (side:column:line).
-             Uses sign_catalogue_v13.csv, atf_tokens.csv from part 1 v14,
-             osl.asl and the ATF text (for the function rules).
-             v14.6 changes (normalization of sign names, see 07 v14.6):
-             9. token_kind 'sequence' (a qualifier or sign name that is a
-                sequence of known signs, resolved_name 'GIŠ + TUG₂'): one row
-                per sign, is_compound COMPOUND, component_position 1, 2 ...,
-                the code point of every sign from the catalogue.
-             10. token_kind 'alternative' (editorial a/b) is skipped like
-                 'unreadable': the editor did not decide which sign it is.
-Version: 14.6
-
 """
 
 import csv

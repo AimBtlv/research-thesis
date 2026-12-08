@@ -2,65 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 Name: 06_build_sign_catalogue_v13.py (formerly 2_build_allograph_pipeline_v13.py)
-Description: Workflow Stage 1, Step 4. Builds the full sign catalogue
-             (sign_catalogue_v13.csv, formerly allograph_all_v11/v12.csv:
-             the old name had nothing to do with allographs; since
-             2026-11-12 also the columns allograph_form -> osl_form and
-             graphic_variant_id -> osl_form_id) and compound_form_reading_table
-             from osl.asl, the Unicode list, the phonetic reference, Diri,
-             OGSL and Syllabary_CM.
-             v12 FIX: a @sign that has @form variants now gets a row of its
-             own (its own Unicode code point and readings) BEFORE the rows of
-             its variants. In v11 only the variants were written, so 217
-             Unicode signs (KA, SUM, TE, GAN, GUL, IL2, U ...) had no
-             "Single Sign Reading" row and their readings (ka, du11, inim,
-             šum2 ...) could not be resolved by the parser of Step 5.
-             v13 (on top of v12):
-             1. OSL @v values fill GAPS in the readings of simple signs: a
-                value of a sign (or form) in osl.asl is added to that row
-                only if no simple-sign row of the catalogue has this reading
-                yet (e.g. ṣi, ṣa, ṭu₃ were missing). Existing readings are
-                never moved. Added values are listed in the new column
-                'osl_v_added'. Cases where OSL gives a reading to another
-                sign than the catalogue are written to
-                osl_reading_conflicts_v13.csv instead of being changed.
-             2. Names that come only from the historical syllabaries (Uruk2,
-                Syllabary_CM, additional sources) get the Unicode code point
-                of an OSL sign when the link is unambiguous: the name is an
-                OSL sign name (structural_hint unicode_via_osl_name) or an
-                OSL value of exactly one simple sign (unicode_via_osl_value).
-                A name that is the OSL value of exactly one COMPOUND sign
-                (PA3 = pa₃ of |IGI.RU|) becomes a reference to that compound
-                ('Syllabary Name Of OSL Compound'), so that it no longer hides
-                the compound reading from the parser.
-             Everything else is unchanged.
-             v13.3 (normalization of sign names, block NORMALIZATION OF SIGN NAMES):
-             a name from the syllabaries (Syllabary_CM, Uruk2, additional
-             signs) that is still without a code point after the v13 link is
-             linked to OSL a second time, by the comparable KEY of the name
-             (rules N1-N8: AŠ2 = AŠ₂, UD×U+U+U = |UD×(U.U.U)|, ANx3 = 3×AN,
-             DIC = DIŠ, @aka / @pname of osl.asl), in this order:
-               a. the key is an OSL sign or form: its code point is used, or,
-                  for a compound without own code (|KA.AN.RA|), the row
-                  becomes 'Syllabary Name Of OSL Compound';
-               b. the readings of the row are OSL values of exactly ONE sign
-                  (udru, imgaga -> |ZIZ₂.A.AN|): the same;
-               c. N9: the name is a sequence whose components all have a
-                  code point (GU2.UN, LU.SU): the row is replaced by the
-                  component rows of a compound, and its readings are added
-                  to compound_form_reading_table (source SYLLABARY_CM).
-             Every new link is listed in syllabary_osl_links_v13_3.csv, for
-             review (the identity follows OSL: AŠ₂ -> ZIZ₂, LU -> LU₂ ...).
-             compound_form_reading_table is now written after this link.
-Author: Aima, fixes prepared with Claude
-Date: 2026-12-07
-Version: 13.3 (v13.2: automatic fixes of the manual check, see
-         manual_check_v2/00_WORKFLOW.md: P01 component looked up with its
-         modifier among the @form entries; P02 a @form named like a @sign with
-         its own code point takes that code point, and keeps its own @v
-         readings instead of the parent's Diri/OGSL readings; P03b @v of all
-         entries of the same name; P04 'nested in longer form' matched on
-         whole components. v13.3: normalization of syllabary names, see above)
+
 """
 
 import csv

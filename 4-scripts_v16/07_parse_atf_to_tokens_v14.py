@@ -2,33 +2,6 @@
 # -*- coding: utf-8 -*-
 """
 Name: 07_parse_atf_to_tokens_v14.py (= 1_transferTrLit_Sign_v14.py)
-Description: Workflow Stage 1, Step 5 (part 1). ATF -> atf_tokens.csv
-             (one row per token) + warnings.csv (unresolved tokens).
-             v14.6 (normalization of sign names, block NORMALIZATION OF SIGN NAMES):
-             1. N1-N10: a sign name written in ATF (capitals, pipes, the
-                sign of a qualifier reading(SIGN)) is compared by its
-                normalized key (|UDxU+U+U| = |UD×(U.U.U)|, @aka / @pname of
-                osl.asl). A name that is not one sign but a sequence of signs
-                with known names (|GIŠ+TUG2|) becomes token_kind 'sequence':
-                resolved_name = 'GIŠ + TUG₂', one row per sign in Step 5.2.
-             2. N12: a reading of an OSL compound (attested compound
-                reading) wins over a name of the syllabaries that has no code
-                point; names of Uruk2 (archaic list) come last in simple_dict.
-             3. N13: a reading that is in no dictionary is looked up in the
-                @v values of osl.asl (only if exactly one sign has it).
-             4. Tokenizer: ASCII h, = h; glosses {{...}} are read as normal
-                text; a bracket group that stands alone, (x) or (...), is
-                unbracketed; '.' inside |...| and spaces inside (...) do not
-                cut a word; ';' is removed; ':' separates signs like '.';
-                numbers with '+' (1(diš)+n) and sexagesimal numbers (1:30)
-                are numerals; x| and |x are unreadable.
-             5. An editorial alternative a/b (ša/ta) is token_kind
-                'alternative': it is not counted as an unresolved token and
-                gets no sign in Step 5.2 (decision of the editor, not of the
-                scribe).
-Author: Aima, fixes prepared with Claude
-Date: 2026-12-07
-Version: 14.6
 """
 import csv
 import re
@@ -397,7 +370,8 @@ def preprocess_line(raw: str) -> str:
     line = line.replace('{{', ' ').replace('}}', ' ')
     # v14.6 (T3): a bracket group that stands alone, (x) or (...), is not a
     # qualifier: its brackets are dropped
-    line = re.sub(r'(?<![\w|)\]⸣#!?*}])\(([^()]*)\)', r'\1', line)
+    # (v14.7: not after < + . % & ×: MIN<(gu za)>, |(ŠIR.LU.SU)%(ŠIR.LU.SU)|)
+    line = re.sub(r'(?<![\w|)\]⸣#!?*}<+.%&×])\(([^()]*)\)', r'\1', line)
     # v14.6 (T1): '.' inside |...| belongs to the compound, not to the word
     line = re.sub(r'\|[^|\s]+\|', lambda m: m.group(0).replace('.', '+'), line)
     line = protect_bracket_spaces(line)
@@ -703,15 +677,17 @@ def lookup_sign_name(name: str):
     for hit in hits:
         if hit and normalize_name(hit) in NAME_INDEX:
             return NAME_INDEX[normalize_name(hit)]
+    # v14.6 N9 / N10: a sequence of known signs (|GIŠ+TUG2| = GIŠ + TUG₂);
+    # v14.7: also the OSL name found for it (nanna -> |ŠEŠ.KI| = ŠEŠ + KI)
+    for cand in [name] + [h for h in hits if h]:
+        comps = RESOLVER.components(cand)
+        if comps and all(normalize_name(c) in NAME_INDEX for c in comps):
+            return " + ".join(NAME_INDEX[normalize_name(c)][0] for c in comps), "sequence"
     # a sign of the catalogue without readings and without code point
     # (SUKUD, |KASKAL.LAK764|): identified, Step 5.2 lists it in the warnings
     for hit in hits:
         if hit and hit in CATALOGUE_NAMES:
             return hit, "atomic"
-    # v14.6 N9 / N10: a sequence of known signs (|GIŠ+TUG2| = GIŠ + TUG₂)
-    comps = RESOLVER.components(name)
-    if comps and all(normalize_name(c) in NAME_INDEX for c in comps):
-        return " + ".join(NAME_INDEX[normalize_name(c)][0] for c in comps), "sequence"
     return None
 
 
