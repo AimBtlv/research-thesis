@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 """
 Name: 08_tokens_to_grapheme_v14.py (= 2_txt_to_grapheme_v14.py)
+
+
 """
 
 import csv
@@ -487,15 +489,21 @@ def process_tokens(tokens_path: str, atomic_lookup: dict, compound_components: d
                                 "is_compound": "SIMPLE", "component_position": ""})
 
             elif row["token_kind"] == "sequence":
-                # v14.6: one row per sign of the sequence ('GIŠ + TUG₂')
-                for position, name in enumerate(row["resolved_name"].split(" + "), start=1):
-                    info = atomic_lookup.get(name)
-                    if info is None or not info["unicode_id"]:
+                # v14.6: one row per sign of the sequence ('GIŠ + TUG₂');
+                # v14.7: a member that is itself a compound (|ŠE.NAGA| in
+                # GIŠ + TUG₂ + PI + AN + |ŠE.NAGA|) gives its own components
+                signs = []
+                for name in row["resolved_name"].split(" + "):
+                    if name in compound_components and name not in atomic_lookup:
+                        signs += [(name, uid, glyph) for _, uid, glyph in compound_components[name]]
+                    else:
+                        info = atomic_lookup.get(name) or {"unicode_id": "", "sign_grapheme": ""}
+                        signs.append((name, info["unicode_id"], info["sign_grapheme"]))
+                for position, (name, uid, glyph) in enumerate(signs, start=1):
+                    if not uid:
                         missing.setdefault(name, []).append(
                             (row["word_id"], meta.get("provenance", ""), meta.get("period_index", "")))
-                    info = info or {"unicode_id": "", "sign_grapheme": ""}
-                    records.append({**base, "unicode_id": info["unicode_id"],
-                                    "sign_grapheme": info["sign_grapheme"],
+                    records.append({**base, "unicode_id": uid, "sign_grapheme": glyph,
                                     "sign_trlitScien": row["resolved_name"],
                                     "sign_phonetic": row["raw_atf_token"],
                                     "is_compound": "COMPOUND",
