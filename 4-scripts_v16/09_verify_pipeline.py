@@ -22,9 +22,10 @@ OUT = Path(__file__).resolve().parent / "output"
 
 # --- Reference numbers of the last checked run ---
 # Change them ONLY after a run whose differences were checked and explained
-# (see the WorkFlowDocumentations). Run of 23.11.2026 with catalogue
-# 06 v13.2: the forms |ZI&ZI| and |GU₂×IGI@g| keep their own readings, so
-# numun₂, gug₄, šub₅, zukum, aški (162 tokens) are compounds again.
+# (see the WorkFlowDocumentations). Run of 08.12.2026 with 06 v13.3,
+# 07 v14.8, 08 v14.8: normalization of sign names (N1-N13, tokenizer T1-T6);
+# 39 syllabary sequences split into components; grapheme rows without a code
+# point 2,691 -> 1,265, unresolved tokens 3,465 -> 1,140.
 REFERENCE = {
     # Step 1
     "matched_syllabary": 779,
@@ -35,26 +36,26 @@ REFERENCE = {
     "unicode_full": 1234,
     "unicode_with_reading": 1035,
     # Steps 3-4
-    "catalogue_rows": 10563,
+    "catalogue_rows": 10630,
     "unicode_without_simple_row": 9,
     "rows_osl_v_added": 479,
-    "compound_forms": 2380,
-    "compound_attested": 1604,
+    "compound_forms": 2419,
+    "compound_attested": 1643,
     "osl_conflicts": 702,
     "same_name_form_rows": 16,          # P02: forms that take the code of a same-name @sign
     # Step 5.1
     "tablets_with_text": 15709,
-    "token_rows": 2267828,
-    "tokens_compound": 81312,
-    "tokens_atomic": 1985683,
-    "tokens_unresolved": 3465,
-    "tokens_unreadable": 56215,
+    "token_rows": 2265797,
+    "tokens_compound": 83866,
+    "tokens_atomic": 1982245,
+    "tokens_unresolved": 1140,
+    "tokens_unreadable": 57637,
     # Step 5.2
-    "grapheme_rows": 2156217,
-    "grapheme_with_unicode": 2153526,
-    "grapheme_logo": 662175,
-    "grapheme_no_function": 1855,
-    "grapheme_fallback": 26475,
+    "grapheme_rows": 2161420,
+    "grapheme_with_unicode": 2160155,
+    "grapheme_logo": 659034,
+    "grapheme_no_function": 1880,
+    "grapheme_fallback": 23989,
 }
 
 # readings that belong to the compounds |ZI&ZI.LAGAB| / |ZI&ZI.EŠ₂| and must

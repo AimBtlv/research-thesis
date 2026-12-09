@@ -2,7 +2,38 @@
 # -*- coding: utf-8 -*-
 """
 Name: 07_parse_atf_to_tokens_v14.py (= 1_transferTrLit_Sign_v14.py)
-
+Description: Workflow Stage 1, Step 5 (part 1). ATF -> atf_tokens.csv
+             (one row per token) + warnings.csv (unresolved tokens).
+             v14.6 (normalization of sign names, block NORMALIZATION OF SIGN NAMES):
+             1. N1-N10: a sign name written in ATF (capitals, pipes, the
+                sign of a qualifier reading(SIGN)) is compared by its
+                normalized key (|UDxU+U+U| = |UD×(U.U.U)|, @aka / @pname of
+                osl.asl). A name that is not one sign but a sequence of signs
+                with known names (|GIŠ+TUG2|) becomes token_kind 'sequence':
+                resolved_name = 'GIŠ + TUG₂', one row per sign in Step 5.2.
+             2. N12: a reading of an OSL compound (attested compound
+                reading) wins over a name of the syllabaries that has no code
+                point; names of Uruk2 (archaic list) come last in simple_dict.
+             3. N13: a reading that is in no dictionary is looked up in the
+                @v values of osl.asl (only if exactly one sign has it).
+             4. Tokenizer: ASCII h, = h; glosses {{...}} are read as normal
+                text; a bracket group that stands alone, (x) or (...), is
+                unbracketed; '.' inside |...| and spaces inside (...) do not
+                cut a word; ';' is removed; ':' separates signs like '.';
+                numbers with '+' (1(diš)+n) and sexagesimal numbers (1:30)
+                are numerals; x| and |x are unreadable.
+             5. An editorial alternative a/b (ša/ta) is token_kind
+                'alternative': it is not counted as an unresolved token and
+                gets no sign in Step 5.2 (decision of the editor, not of the
+                scribe).
+Author: Aima, fixes prepared with Claude
+Date: 2026-12-07
+Version: 14.9 (v14.9: when one reading belongs to several compounds, a
+         compound with code points for all its signs wins over one with a
+         placeholder X: zimbir -> |UD.GIŠ%GIŠ.NUN|.
+         v14.7: after the first run, brackets after + . % & × are kept, and a compound found by name or value that has no row of its
+         own is split into its signs; v14.8: <(...)> = implicit text of the
+         editor (MIN<(gu-un ni-sa-nu)>) is removed, it is not on the tablet)
 """
 import csv
 import re
@@ -319,7 +350,13 @@ def load_compound_dicts(path: str) -> tuple:
                     if not reading:
                         continue
                     r_norm = normalize_name(reading)
-                    attested.setdefault(r_norm, cf)
+                    # v14.9: a compound whose components all have a code
+                    # point wins over one with a placeholder (zimbir:
+                    # |UD.GIŠ%GIŠ.NUN| of OB, not the ED form
+                    # |UD.(GIŠ%GIŠ)@g.AN| that only comes first in the table)
+                    old = attested.get(r_norm)
+                    if old is None or (old in PLACEHOLDER_FORMS and cf not in PLACEHOLDER_FORMS):
+                        attested[r_norm] = cf
                     # narrow self-citing case: reading IS the compound's own name
                     if r_norm == cf_norm:
                         for variant in x_operator_variants(r_norm):
@@ -946,6 +983,8 @@ def process_atf_text(text: str, simple_dict: dict, attested_dict: dict,
 def main(atf_folder: str):
     print(f"[INFO] Loading dictionaries")
     simple_dict = load_simple_dict(INPUT_CATALOGUE)
+    # v14.9: placeholders first, the compound dictionaries use them
+    PLACEHOLDER_FORMS.update(load_placeholder_forms(INPUT_CATALOGUE))
     attested_dict, inferred_dict, source_by_form = load_compound_dicts(INPUT_COMPOUND_TABLE)
     NAME_INDEX.update(build_name_index(INPUT_CATALOGUE))   # v14
     # v14.6: resolver of the normalized names (catalogue names first, then OSL)
