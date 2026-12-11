@@ -2,12 +2,26 @@
 # -*- coding: utf-8 -*-
 """
 Name: 09_verify_pipeline.py
-
-
+Description: Workflow Stage 1, check after every run. Counts the outputs of
+             every step and compares them with the reference numbers of the
+             last checked run (REFERENCE below): PASS when equal, DIFF when
+             not. A DIFF is not always an error: it shows that a step gives
+             another result than before, and the cause must be found and
+             explained before the new number becomes the reference.
+             v3.0 (graphemic workflow):
+               - Step 1.1: Syllabary_CM.csv without the Uruk2 list;
+               - Step 4b: sign_graphemes.csv (12) is checked;
+               - Step 5.1: every token has a line_ref;
+               - Step 5.2: grapheme.csv has one row per token; the numbers of
+                 graphemes on the shallow and the deep level are checked;
+                 the checks of the sign function (LOGO / SYLL) are removed.
+Author: Aima
+Date: 2026-12-11
+Version: 3.0
+Usage: python3 09_verify_pipeline.py
 """
 
 import csv
-import filecmp
 from collections import Counter
 from pathlib import Path
 
@@ -22,40 +36,43 @@ OUT = Path(__file__).resolve().parent / "output"
 
 # --- Reference numbers of the last checked run ---
 # Change them ONLY after a run whose differences were checked and explained
-# (see the WorkFlowDocumentations). Run of 08.12.2026 with 06 v13.3,
-# 07 v14.8, 08 v14.8: normalization of sign names (N1-N13, tokenizer T1-T6);
-# 39 syllabary sequences split into components; grapheme rows without a code
-# point 2,691 -> 1,265, unresolved tokens 3,465 -> 1,140.
+# (see the workflow documentation). None = no reference yet: the value is
+# only reported (status NEW) and can be copied here after it was checked.
+# Run of 11.12.2026, graphemic workflow (scripts v17): without the Uruk2
+# list, no merging of reading spans, graphemes from sign_graphemes.csv.
 REFERENCE = {
-    # Step 1
-    "matched_syllabary": 779,
-    "left_for_osl": 455,
+    # Step 1 (without the Uruk2 list)
+    "syllabary_rows": 19338,
+    "matched_syllabary": 776,
+    "left_for_osl": 458,
     "syllabary_osl_disagree": 18,
-    "described_from_osl": 455,
-    "osl_without_name": 19,
+    "described_from_osl": 458,
+    "osl_without_name": 20,
     "unicode_full": 1234,
-    "unicode_with_reading": 1035,
+    "unicode_with_reading": 1032,
     # Steps 3-4
-    "catalogue_rows": 10630,
+    "catalogue_rows": 8515,
     "unicode_without_simple_row": 9,
     "rows_osl_v_added": 479,
-    "compound_forms": 2419,
-    "compound_attested": 1643,
+    "compound_forms": 2413,
+    "compound_attested": 1637,
     "osl_conflicts": 702,
-    "same_name_form_rows": 16,          # P02: forms that take the code of a same-name @sign
+    "same_name_form_rows": 16,
+    # Step 4b
+    "grapheme_table_names": 4518,
+    "grapheme_table_not_parsed": 0,
     # Step 5.1
     "tablets_with_text": 15709,
-    "token_rows": 2265797,
-    "tokens_compound": 83866,
-    "tokens_atomic": 1982245,
-    "tokens_unresolved": 1140,
+    "token_rows": 2284702,
+    "tokens_compound": 65076,
+    "tokens_atomic": 2019938,
+    "tokens_unresolved": 1142,
     "tokens_unreadable": 57637,
     # Step 5.2
-    "grapheme_rows": 2161420,
-    "grapheme_with_unicode": 2160155,
-    "grapheme_logo": 659034,
-    "grapheme_no_function": 1880,
-    "grapheme_fallback": 23989,
+    "grapheme_rows": 2085862,
+    "graphemes_shallow": 2248568,
+    "graphemes_deep": 2352192,
+    "rows_without_code_point": 86,
 }
 
 # readings that belong to the compounds |ZI&ZI.LAGAB| / |ZI&ZI.EŠ₂| and must
@@ -66,7 +83,10 @@ results = []
 
 
 def check(step, what, expected, actual):
-    """Store one check; equality decides PASS / DIFF."""
+    """Store one check; equality decides PASS / DIFF (NEW: no reference yet)."""
+    if expected is None:
+        results.append((step, what, "-", actual, "NEW"))
+        return
     results.append((step, what, expected, actual, "PASS" if expected == actual else "DIFF"))
 
 
@@ -85,10 +105,6 @@ def count_rows(path):
     return sum(1 for _ in iter_rows(path))
 
 
-def same_file(a, b):
-    return a.exists() and b.exists() and filecmp.cmp(a, b, shallow=False)
-
-
 def first_existing(*paths):
     for p in paths:
         if p.exists():
@@ -98,8 +114,12 @@ def first_existing(*paths):
 
 def check_step1():
     s1 = OUT / "step1"
-    check("1.1", "Syllabary_CM.csv identical to 2_professorsFiles/Syllabary_CM.csv",
-          True, same_file(s1 / "Syllabary_CM.csv", PROF / "Syllabary_CM.csv"))
+    n_syll = n_uruk = 0
+    for r in iter_rows(s1 / "Syllabary_CM.csv"):
+        n_syll += 1
+        n_uruk += r["source"] == "URUK2"
+    check("1.1", "rows of Syllabary_CM.csv", REFERENCE["syllabary_rows"], n_syll)
+    check("1.1", "rows of the Uruk2 list in Syllabary_CM.csv (must be 0)", 0, n_uruk)
     check("1.2", "signs matched to the syllabary",
           REFERENCE["matched_syllabary"], count_rows(s1 / "3_matched_signs_full.csv"))
     check("1.2", "signs left for OSL (Step 1.3)",
@@ -192,6 +212,30 @@ def check_steps3_4():
           count_rows(s4 / "osl_reading_conflicts_v13.csv"))
 
 
+def check_step4b():
+    path = OUT / "step4" / "sign_graphemes.csv"
+    if not path.exists():
+        check("4b", "sign_graphemes.csv exists", True, False)
+        return
+    names = set()
+    for r in iter_rows(OUT / "step4" / "sign_catalogue_v13.csv"):
+        for col in ("sign_name", "osl_form", "compound_form"):
+            if r.get(col, "").strip():
+                names.add(r[col].strip())
+    n = n_err = n_prof = 0
+    table = set()
+    for r in iter_rows(path):
+        n += 1
+        table.add(r["sign_name"])
+        n_err += "parse_error" in r["log"]
+        n_prof += r["decomposition_source"] == "PROFESSOR"
+    check("4b", "sign names in sign_graphemes.csv", REFERENCE["grapheme_table_names"], n)
+    check("4b", "names of the catalogue missing in the table (must be 0)", 0, len(names - table))
+    check("4b", "names not parsed (proto-cuneiform names of OSL)",
+          REFERENCE["grapheme_table_not_parsed"], n_err)
+    info("4b", "names decided by the professor (P16)", n_prof)
+
+
 def check_step5():
     s5 = OUT / "step5"
     tok_path, gr_path = s5 / "atf_tokens.csv", s5 / "grapheme.csv"
@@ -200,33 +244,38 @@ def check_step5():
         return
 
     # Step 5.1: one pass over atf_tokens.csv
-    n_tok, kinds, tablets = 0, Counter(), set()
+    n_tok, n_noref, kinds, tablets = 0, 0, Counter(), set()
     for r in iter_rows(tok_path):
         n_tok += 1
         kinds[r["token_kind"]] += 1
         tablets.add(r["p_number"])
-    check("5.1", "tablets with text (16,906 minus 1,197 header-only)",
+        n_noref += not r.get("line_ref", "")
+    check("5.1", "tablets with text (16,906 minus header-only)",
           REFERENCE["tablets_with_text"], len(tablets))
     check("5.1", "token rows", REFERENCE["token_rows"], n_tok)
-    check("5.1", "compound tokens", REFERENCE["tokens_compound"], kinds["compound"])
+    check("5.1", "compound tokens (one reading of a compound sign)",
+          REFERENCE["tokens_compound"], kinds["compound"])
     check("5.1", "atomic tokens", REFERENCE["tokens_atomic"], kinds["atomic"])
     check("5.1", "unresolved tokens", REFERENCE["tokens_unresolved"], kinds["unresolved"])
     check("5.1", "unreadable x", REFERENCE["tokens_unreadable"], kinds["unreadable"])
+    check("5.1", "tokens without line_ref (must be 0)", 0, n_noref)
 
-    # Step 5.2: one pass over grapheme.csv
-    n_gr = n_uid = n_logo = n_nofunc = n_fallback = 0
+    # Step 5.2: one pass over grapheme.csv (one row = one token)
+    n_gr = n_sh = n_dp = n_nocode = n_notab = 0
+    expected_rows = kinds["atomic"] + kinds["compound"] + kinds["sequence"]
     for r in iter_rows(gr_path):
         n_gr += 1
-        n_uid += bool(r["unicode_id"])
-        n_logo += r["sign_type"] == "LOGO"
-        n_nofunc += not r["sign_function"]
-        n_fallback += r["function_rule"] == "fallback:letter_case"
-    check("5.2", "grapheme rows", REFERENCE["grapheme_rows"], n_gr)
-    check("5.2", "grapheme rows with Unicode", REFERENCE["grapheme_with_unicode"], n_uid)
-    check("5.2", "LOGO rows (sign_type, by language and context)", REFERENCE["grapheme_logo"], n_logo)
-    check("5.2", "rows without sign_function (no rule and no letter)",
-          REFERENCE["grapheme_no_function"], n_nofunc)
-    check("5.2", "rows labelled by the letter-case fallback", REFERENCE["grapheme_fallback"], n_fallback)
+        n_sh += int(r["n_shallow"])
+        n_dp += int(r["n_deep"])
+        n_nocode += not r["unicode_id"]
+        n_notab += "NOT_IN_TABLE" in r["decomposition_source"]
+    check("5.2", "grapheme rows (tokens)", REFERENCE["grapheme_rows"], n_gr)
+    check("5.2", "rows = atomic + compound + sequence tokens of 5.1", expected_rows, n_gr)
+    check("5.2", "graphemes, shallow level", REFERENCE["graphemes_shallow"], n_sh)
+    check("5.2", "graphemes, deep level", REFERENCE["graphemes_deep"], n_dp)
+    check("5.2", "rows whose sign is not in sign_graphemes.csv (must be 0)", 0, n_notab)
+    check("5.2", "rows without a code point to display", REFERENCE["rows_without_code_point"],
+          n_nocode)
 
 
 def report():
@@ -236,14 +285,19 @@ def report():
     for step, what, exp, act, res in results:
         print(f"{step:5} {what:{width}}  {str(exp):>9}  {str(act):>9}  {res}")
     n_diff = sum(r[4] == "DIFF" for r in results)
+    n_new = sum(r[4] == "NEW" for r in results)
     print("-" * (width + 40))
     print("ALL CHECKS PASSED" if not n_diff else f"{n_diff} check(s) differ: see DIFF rows above")
+    if n_new:
+        print(f"{n_new} value(s) without a reference (NEW): check them, then copy them "
+              f"into REFERENCE")
 
 
 def main():
     check_step1()
     check_step2()
     check_steps3_4()
+    check_step4b()
     check_step5()
     report()
 

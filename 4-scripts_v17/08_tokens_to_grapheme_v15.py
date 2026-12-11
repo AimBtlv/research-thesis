@@ -1,69 +1,92 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Name: 08_tokens_to_grapheme_v14.py (= 2_txt_to_grapheme_v14.py)
-
+Name: 08_tokens_to_grapheme_v15.py (= 2_txt_to_grapheme_v15.py)
+Description: Workflow Stage 1, Step 5.2. atf_tokens.csv -> grapheme.csv, the
+             main table of the analysis. ONE ROW = ONE TOKEN: one reading of
+             the transliteration and the sign it was resolved to.
+             For every token the script adds
+               - the graphemes of its sign on the two levels (shallow, deep),
+                 taken from sign_graphemes.csv of Step 4b (12): the decision
+                 about a grapheme is made once, in the catalogue, not here;
+               - the Unicode code point(s) and the glyph, only to display the
+                 sign (a compound without its own code point has the codes of
+                 its components, separated by a space);
+               - the metadata of the tablet from the CDLI catalogue.
+             A sign name that is not in sign_graphemes.csv (a sequence
+             'A + B' built by the parser, or a new name) is decomposed here
+             with the same functions of 12 and written to the warnings.
+             Broken, unreadable, numeral, alternative and unresolved tokens
+             are not rows of grapheme.csv (they stay in atf_tokens.csv).
+             v15.0 (graphemic workflow): the layer of the sign function
+             (LOGO / SYLL, scripts 08a and 08b) is no longer used, and a
+             compound is no longer split into one row per Unicode component.
+Author: Aima
+Date: 2026-12-11
+Version: 15.0
+Usage: python3 08_tokens_to_grapheme_v15.py [atf_file_or_folder metadata_csv_or_folder]
 """
 
 import csv
+import importlib.util
 import re
+import sys
+from collections import Counter, defaultdict
 from pathlib import Path
-from collections import defaultdict
-
-# v14.4: gold function rules (08a_function_layer.py + 08b_goldlib.py in this folder)
-import importlib.util as _ilu
-import sys as _sys
-
-
-def _load_helper(module_name: str, file_name: str):
-    """Load a helper script of this folder whose file name starts with a
-    digit (08a_..., 08b_...), which a plain 'import' cannot do."""
-    path = Path(__file__).resolve().parent / file_name
-    spec = _ilu.spec_from_file_location(module_name, path)
-    module = _ilu.module_from_spec(spec)
-    _sys.modules[module_name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-fl = _load_helper("function_layer", "08a_function_layer.py")
-
 
 # CONFIGURATION
 
-
 # --- Paths (relative to the repository: research-thesis/<scripts folder>/<this file>) ---
-from pathlib import Path as _P
-ROOT = _P(__file__).resolve().parents[1]                 # research-thesis/
-DP = ROOT / "2-dataset" / "DataProfile"
-UA = DP / "step1"                           # input folder of Steps 1-4
-PROF = UA / "2_professorsFiles"
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[0]                                   # research-thesis/
 INPUTDATA = ROOT / "2-dataset" / "InputData"
-OUT = _P(__file__).resolve().parent / "output"
+OUT = HERE / "output"
 OUTPUT_DIR = OUT / "step5"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-# v14.2: whole OB corpus and its CDLI catalogue export (one CSV, 16,911 rows)
+# whole OB corpus and its CDLI catalogue export (one CSV, 16,911 rows)
 DEFAULT_ATF = INPUTDATA / "1.downloadCorpusATF" / "OBP_full" / "practiceOBP_all.atf"
 DEFAULT_META = INPUTDATA / "1.downloadCorpusATF" / "OBP_full" / "allOBP_metadata_16911.csv"
 
 INPUT_CATALOGUE = OUT / "step4" / "sign_catalogue_v13.csv"
-# v14.4: osl.asl for the gold function rules (08a_function_layer.py)
-INPUT_OSL = UA / "6_osl.asl"
+INPUT_GRAPHEMES = OUT / "step4" / "sign_graphemes.csv"      # Step 4b (12)
 INPUT_TOKENS = OUTPUT_DIR / "atf_tokens.csv"
 OUTPUT_GRAPHEME = OUTPUT_DIR / "grapheme.csv"
 OUTPUT_WARNINGS = OUTPUT_DIR / "warnings_grapheme.csv"
 
+SEP = " "      # separator of graphemes and of code points inside one cell
+
 GRAPHEME_FIELDS = [
-    "unicode_id", "sign_grapheme", "sign_trlitScien", "sign_phonetic",
-    "sign_translation", "sign_type", "is_compound", "component_position",
-    "word_id", "confidence", "source",
-    "artifact_id", "corpus_id", "genre_name", "provenance", "modern",
-    "archaeological_context", "period_index", "period_dates", "languages",
-    "is_school_text", "genre_uncertain", "period_uncertain", "provenience_uncertain",
-    "editorial_state",
-    # v14.4: function by language and context (same rules as the gold standard)
-    "sign_function", "function_rule", "function_needs_check", "line_ref",
+    # where
+    "artifact_id", "word_id", "line_num", "line_ref",
+    # the reading: only the key that led to the sign
+    "reading", "token_kind", "confidence", "source",
+    # the sign
+    "sign_name", "grapheme_name", "unicode_id", "sign_grapheme",
+    # the graphemes (the unit of the analysis)
+    "shallow", "n_shallow", "deep", "n_deep", "decomposition_source",
+    # the text
+    "determinative", "editorial_state",
+    # the tablet
+    "corpus_id", "genre_name", "provenance", "modern", "archaeological_context",
+    "period_index", "period_dates", "languages", "is_school_text",
+    "genre_uncertain", "period_uncertain", "provenience_uncertain",
 ]
+
+META_FIELDS = ("corpus_id", "genre_name", "provenance", "modern", "archaeological_context",
+               "period_index", "period_dates", "languages", "is_school_text",
+               "genre_uncertain", "period_uncertain", "provenience_uncertain")
+TOKEN_KINDS_IN_TABLE = ("atomic", "compound", "sequence")
+
+
+def load_grapheme_module():
+    """12_build_sign_graphemes.py starts with a digit: loaded by its path."""
+    path = HERE / "12_build_sign_graphemes.py"
+    spec = importlib.util.spec_from_file_location("sign_graphemes", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["sign_graphemes"] = module
+    spec.loader.exec_module(module)
+    return module
+
 
 # STAGE 1  LOAD sign_catalogue_v13.csv (formerly allograph_all)
 
@@ -150,31 +173,6 @@ def load_sign_lookup(path: str) -> tuple:
     }
     return atomic_lookup, compound_components
 
-
-
-# STAGE 2 sign_type FROM raw_atf_token 
-
-
-def determine_sign_type(raw_atf_token: str, token_kind: str,
-                        underscore_region: str = "") -> str:
-    """LOGO/SYLL is a property of a single atomic token's actual case in
-    the source text. Compounds are their own category, not assigned a
-    LOGO/SYLL value at all (see module docstring, point 4)."""
-    if token_kind in ("compound", "sequence"):          # v14.6: sequence
-        return "COMPOUND"
-    if token_kind == "numeral":
-        return "NUMERAL"
-    if token_kind == "unresolved":
-        return "UNKNOWN"
-    # v13: the ATF underscore marks the second language of the text
-    if underscore_region == "sumerogram":
-        return "LOGO"
-    if underscore_region == "akkadian":
-        return "SYLL"
-    first_alpha = next((c for c in raw_atf_token if c.isalpha()), None)
-    if first_alpha is None:
-        return "UNKNOWN"
-    return "LOGO" if first_alpha.isupper() else "SYLL"
 
 
 # STAGE 3 — ATF METADATA (&, #, @ header lines)  unchanged in logic
@@ -374,227 +372,179 @@ def load_all_atf_metadata(atf_folder: str) -> dict:
             index.setdefault(p_number, parse_atf_metadata("\n".join(header_lines), p_number))
     return index
 
-# STAGE 4 EXPAND TOKENS INTO grapheme.csv ROWS
 
 
-def iter_tablets(tokens_path: str):
-    """v14.4: atf_tokens.csv rows grouped by tablet (rows of one tablet are
-    consecutive), so that the function layer sees one whole tablet."""
+# STAGE 4 ONE ROW PER TOKEN
+
+
+class GraphemeLookup:
+    """Sign name -> graphemes on both levels, from sign_graphemes.csv; a name
+    that is not in the table is decomposed with the functions of 12."""
+
+    def __init__(self, table: dict, module):
+        self.table, self.module = table, module
+        self.cache = {}
+        self.not_in_table = Counter()
+
+    def _one(self, name: str) -> dict:
+        row = self.table.get(name)
+        if row is not None:
+            return {"grapheme_name": row["grapheme_name"],
+                    "shallow": row["shallow"].split(), "deep": row["deep"].split(),
+                    "source": row["decomposition_source"]}
+        self.not_in_table[name] += 1
+        d = self.module.decompose(name)
+        return {"grapheme_name": d["normalised_name"], "shallow": d["shallow"],
+                "deep": d["deep"], "source": "NOT_IN_TABLE"}
+
+    def get(self, name: str) -> dict:
+        if name in self.cache:
+            return self.cache[name]
+        if name in self.table or " + " not in name:
+            out = self._one(name)
+        else:
+            # a sequence built by the parser (GIŠ + TUG₂ + |ŠE.NAGA|): the
+            # graphemes of its members one after the other; X is unreadable
+            members = [self._one(m) for m in name.split(" + ") if m.strip() and m != "X"]
+            sources = {m["source"] for m in members}
+            out = {"grapheme_name": " + ".join(m["grapheme_name"] for m in members),
+                   "shallow": [g for m in members for g in m["shallow"]],
+                   "deep": [g for m in members for g in m["deep"]],
+                   "source": "SEQUENCE" if sources <= {"RULES", "PROFESSOR"}
+                   else "SEQUENCE/NOT_IN_TABLE"}
+        self.cache[name] = out
+        return out
+
+
+def display_codes(row: dict, atomic_lookup: dict, compound_components: dict) -> tuple:
+    """(unicode_id, glyph) of a token, only to display the sign."""
+    name, kind = row["resolved_name"], row["token_kind"]
+    names = [name] if kind != "sequence" else [n for n in name.split(" + ") if n != "X"]
+    codes, glyphs = [], []
+    for n in names:
+        if n in atomic_lookup and (kind == "atomic" or n not in compound_components):
+            info = atomic_lookup[n]
+            if is_code_point(info["unicode_id"]):
+                codes.append(info["unicode_id"].replace(" [unverified]", ""))
+                glyphs.append(info["sign_grapheme"])
+        elif n in compound_components:
+            for _, uid, glyph in compound_components[n]:
+                if uid:
+                    codes.append(uid.replace(" [unverified]", ""))
+                    glyphs.append(glyph)
+    return SEP.join(codes), "".join(glyphs)
+
+
+EMPTY_META = {"artifact_id": "", "corpus_id": "", "genre_name": "", "provenance": "",
+              "modern": "", "archaeological_context": "", "period_index": "",
+              "period_dates": "", "languages": "", "is_school_text": "",
+              "genre_uncertain": "", "period_uncertain": "", "provenience_uncertain": ""}
+
+
+def process_tokens(tokens_path, lookup, atomic_lookup, compound_components,
+                   artifact_meta_index, atf_meta_index, writer):
+    stats, missing = Counter(), defaultdict(list)
     with open(tokens_path, encoding="utf-8-sig") as f:
-        group, current = [], None
         for row in csv.DictReader(f):
-            if row["p_number"] != current and group:
-                yield current, group
-                group = []
-            current = row["p_number"]
-            group.append(row)
-        if group:
-            yield current, group
-
-
-def tablet_functions(p_number: str, rows: list, atf_blocks: dict, osl,
-                     languages: str, stats: dict) -> list:
-    """v14.4: function of every token of one tablet by language and context
-    (gold rules); None where the fallback letter-case rule must be used."""
-    block = atf_blocks.get(p_number)
-    lang = fl.tablet_language(block, languages) if block else ""
-    if not lang:
-        stats["tablets_language_unknown"] += 1
-        return [None] * len(rows)
-    gold_signs = fl.label_tablet(block, lang, "#atf: use lexical" in block, osl)
-    return fl.align_functions([(r["raw_atf_token"], r["token_kind"]) for r in rows],
-                              gold_signs)
-
-
-def process_tokens(tokens_path: str, atomic_lookup: dict, compound_components: dict,
-                    artifact_meta_index: dict, atf_meta_index: dict,
-                    atf_blocks: dict = None, osl=None) -> tuple:
-    records = []
-    missing = {}
-    stats = defaultdict(int)
-
-    for p_number, tablet_rows in iter_tablets(tokens_path):
-        meta0 = artifact_meta_index.get(p_number) or {}
-        functions = (tablet_functions(p_number, tablet_rows, atf_blocks, osl,
-                                      meta0.get("languages", ""), stats)
-                     if osl is not None else [None] * len(tablet_rows))
-        for row, fn in zip(tablet_rows, functions):
-            meta = artifact_meta_index.get(row["p_number"])
-            if meta is None:
-                meta = atf_meta_index.get(row["p_number"], {
-                    "artifact_id": row["p_number"], "corpus_id": "", "genre_name": "",
-                    "provenance": "", "modern": "", "archaeological_context": "",
-                    "period_index": "", "period_dates": "", "languages": "",
-                    "is_school_text": "", "genre_uncertain": "",
-                    "period_uncertain": "", "provenience_uncertain": "",
-                })
-            sign_type = determine_sign_type(row["raw_atf_token"], row["token_kind"],
-                                            row.get("underscore_region", ""))
-            # v14.4: function by language and context (gold rules);
-            # letter case only as a fallback (language unknown / not aligned)
-            if fn is not None:
-                sign_function, function_rule, fn_check, line_ref = fn
-                stats["tokens_by_rules"] += 1
-            else:
-                sign_function = sign_type if sign_type in ("LOGO", "SYLL") else ""
-                function_rule, fn_check, line_ref = "fallback:letter_case", 1, ""
-                if row["token_kind"] in ("atomic", "compound"):
-                    stats["tokens_fallback"] += 1
-            if row["token_kind"] == "atomic" and sign_function:
-                sign_type = sign_function
-            base = {
-                "sign_translation": "",
+            kind = row["token_kind"]
+            stats["tokens_in"] += 1
+            meta = (artifact_meta_index.get(row["p_number"])
+                    or atf_meta_index.get(row["p_number"])
+                    or {**EMPTY_META, "artifact_id": row["p_number"]})
+            if kind not in TOKEN_KINDS_IN_TABLE:
+                stats["skipped_" + kind] += 1
+                if kind == "unresolved":
+                    missing[row["raw_atf_token"]].append(
+                        (row["word_id"], meta.get("provenance", ""), meta.get("period_index", "")))
+                continue
+            g = lookup.get(row["resolved_name"])
+            uid, glyph = display_codes(row, atomic_lookup, compound_components)
+            if not uid:
+                stats["tokens_without_code"] += 1
+                missing[row["resolved_name"]].append(
+                    (row["word_id"], meta.get("provenance", ""), meta.get("period_index", "")))
+            stats["rows"] += 1
+            stats["shallow"] += len(g["shallow"])
+            stats["deep"] += len(g["deep"])
+            stats["source_" + g["source"]] += 1
+            writer.writerow({
+                "artifact_id": meta.get("artifact_id") or row["p_number"],
+                "word_id": row["word_id"], "line_num": row["line_num"],
+                "line_ref": row.get("line_ref", ""),
+                "reading": row["raw_atf_token"], "token_kind": kind,
+                "confidence": row["confidence"], "source": row["source"],
+                "sign_name": row["resolved_name"], "grapheme_name": g["grapheme_name"],
+                "unicode_id": uid, "sign_grapheme": glyph,
+                "shallow": SEP.join(g["shallow"]), "n_shallow": len(g["shallow"]),
+                "deep": SEP.join(g["deep"]), "n_deep": len(g["deep"]),
+                "decomposition_source": g["source"],
+                "determinative": row.get("determinative", ""),
                 "editorial_state": row.get("editorial_state", ""),
-                "sign_function": sign_function, "function_rule": function_rule,
-                "function_needs_check": fn_check, "line_ref": line_ref,
-                "sign_type": sign_type,
-                "word_id": row["word_id"],
-                "confidence": row["confidence"],
-                "source": row["source"],
-                **{k: meta.get(k, "") for k in
-                   ("artifact_id", "corpus_id", "genre_name", "provenance", "modern",
-                    "archaeological_context", "period_index", "period_dates", "languages",
-                    "is_school_text", "genre_uncertain", "period_uncertain", "provenience_uncertain")},
-            }
-
-            if row["token_kind"] == "compound":
-                components = compound_components.get(row["resolved_name"], [])
-                if not components:
-                    missing.setdefault(row["resolved_name"], []).append(
-                        (row["word_id"], meta.get("provenance",""), meta.get("period_index","")))
-                    records.append({**base, "unicode_id": "", "sign_grapheme": "",
-                                    "sign_trlitScien": row["resolved_name"],
-                                    "sign_phonetic": row["raw_atf_token"],
-                                    "is_compound": "COMPOUND", "component_position": ""})
-                    continue
-                for position, unicode_id, sign_grapheme in components:
-                    records.append({**base, "unicode_id": unicode_id,
-                                    "sign_grapheme": sign_grapheme,
-                                    "sign_trlitScien": row["resolved_name"],
-                                    "sign_phonetic": row["raw_atf_token"],
-                                    "is_compound": "COMPOUND",
-                                    "component_position": position})
-
-            elif row["token_kind"] == "atomic":
-                info = atomic_lookup.get(row["resolved_name"])
-                if info is None:
-                    missing.setdefault(row["resolved_name"], []).append(
-                        (row["word_id"], meta.get("provenance",""), meta.get("period_index","")))
-                    info = {"unicode_id": "", "sign_grapheme": "", "unicodeTrLit": ""}
-                records.append({**base, "unicode_id": info["unicode_id"],
-                                "sign_grapheme": info["sign_grapheme"],
-                                "sign_trlitScien": row["resolved_name"],
-                                "sign_phonetic": row["raw_atf_token"],
-                                "is_compound": "SIMPLE", "component_position": ""})
-
-            elif row["token_kind"] == "sequence":
-                # v14.6: one row per sign of the sequence ('GIŠ + TUG₂');
-                # v14.7: a member that is itself a compound (|ŠE.NAGA| in
-                # GIŠ + TUG₂ + PI + AN + |ŠE.NAGA|) gives its own components
-                signs = []
-                for name in row["resolved_name"].split(" + "):
-                    if name == "X":
-                        continue          # v14.8: unreadable member (|PA+X|), like 'x'
-                    if name in compound_components and name not in atomic_lookup:
-                        signs += [(name, uid, glyph) for _, uid, glyph in compound_components[name]]
-                    else:
-                        info = atomic_lookup.get(name) or {"unicode_id": "", "sign_grapheme": ""}
-                        signs.append((name, info["unicode_id"], info["sign_grapheme"]))
-                for position, (name, uid, glyph) in enumerate(signs, start=1):
-                    if not uid:
-                        missing.setdefault(name, []).append(
-                            (row["word_id"], meta.get("provenance", ""), meta.get("period_index", "")))
-                    records.append({**base, "unicode_id": uid, "sign_grapheme": glyph,
-                                    "sign_trlitScien": row["resolved_name"],
-                                    "sign_phonetic": row["raw_atf_token"],
-                                    "is_compound": "COMPOUND",
-                                    "component_position": position})
-
-            elif row["token_kind"] in ("broken", "unreadable", "alternative"):   # v14.6
-                continue 
-            elif row["token_kind"] == "numeral":
-                continue 
-
-            else:  # unresolved
-                missing.setdefault(row["raw_atf_token"], []).append(
-                    (row["word_id"], meta.get("provenance",""), meta.get("period_index","")))
-                continue 
-
-    return records, missing, stats
+                **{k: meta.get(k, "") for k in META_FIELDS},
+            })
+    return stats, missing
 
 
 # MAIN
 
 
 def main(atf_folder: str = str(DEFAULT_ATF), metadata_folder: str = str(DEFAULT_META)):
-    print(f"[INFO] Loading {INPUT_CATALOGUE}")
+    for need in (INPUT_CATALOGUE, INPUT_GRAPHEMES, INPUT_TOKENS):
+        if not need.exists():
+            sys.exit(f"[ERROR] not found: {need}\n        run 06, 12 and 07 first")
+    module = load_grapheme_module()
+    lookup = GraphemeLookup(module.load_table(INPUT_GRAPHEMES), module)
+    print(f"[INFO] {len(lookup.table):,} sign names in {INPUT_GRAPHEMES.name}")
+
     atomic_lookup, compound_components = load_sign_lookup(INPUT_CATALOGUE)
-    print(f"  atomic signs indexed: {len(atomic_lookup)}")
-    print(f"  compound forms indexed: {len(compound_components)}")
+    print(f"[INFO] code points for display: {len(atomic_lookup):,} simple signs, "
+          f"{len(compound_components):,} compounds")
 
-    print(f"[INFO] Loading artifact metadata from {metadata_folder}")
     artifact_meta_index = load_all_artifact_metadata(metadata_folder)
-    print(f"  {len(artifact_meta_index)} tablets with CDLI artifact metadata")
-
-    print(f"[INFO] Loading ATF header metadata from {atf_folder} (fallback only)")
+    print(f"[INFO] {len(artifact_meta_index):,} tablets with CDLI artifact metadata")
     atf_meta_index = load_all_atf_metadata(atf_folder)
     fallback_used = set(atf_meta_index) - set(artifact_meta_index)
-    print(f"  {len(fallback_used)} tablet(s) will use ATF-header fallback: {sorted(fallback_used) or 'none'}")
-
-    print(f"[INFO] Loading {INPUT_OSL} and ATF texts for the function rules (v14.4)")
-    osl = fl.OSLIndex(str(INPUT_OSL))
-    atf_blocks = fl.load_atf_blocks(atf_folder)
-    print(f"  {len(atf_blocks)} tablets")
+    print(f"  {len(fallback_used)} tablet(s) use the ATF-header fallback")
 
     print(f"[INFO] Processing {INPUT_TOKENS}")
-    records, missing, stats = process_tokens(INPUT_TOKENS, atomic_lookup, compound_components,
-                                             artifact_meta_index, atf_meta_index,
-                                             atf_blocks, osl)
-    print(f"  function by language and context: {stats['tokens_by_rules']} tokens; "
-          f"letter-case fallback: {stats['tokens_fallback']} sign tokens; "
-          f"tablets with unknown language: {stats['tablets_language_unknown']}")
-
     with open(OUTPUT_GRAPHEME, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.DictWriter(f, fieldnames=GRAPHEME_FIELDS, extrasaction="ignore")
         w.writeheader()
-        w.writerows(records)
-    print(f"\n[RESULT] {len(records)} sign-occurrence rows -> {OUTPUT_GRAPHEME}")
+        stats, missing = process_tokens(INPUT_TOKENS, lookup, atomic_lookup,
+                                        compound_components, artifact_meta_index,
+                                        atf_meta_index, w)
 
-    n_uid = sum(1 for r in records if is_code_point(r["unicode_id"]))   # v14.5: X / O are not codes
-    print(f"  Unicode resolved: {n_uid} / {len(records)} ({100*n_uid/len(records):.1f}%)")
+    print(f"\n[RESULT] {stats['rows']:,} token rows -> {OUTPUT_GRAPHEME}")
+    print(f"  graphemes: shallow {stats['shallow']:,}, deep {stats['deep']:,}")
+    print(f"  tokens without a code point to display: {stats['tokens_without_code']:,}")
+    print("  decomposition source: " + ", ".join(
+        f"{k[7:]} {v:,}" for k, v in sorted(stats.items()) if k.startswith("source_")))
+    print("  not rows of grapheme.csv: " + ", ".join(
+        f"{k[8:]} {v:,}" for k, v in sorted(stats.items()) if k.startswith("skipped_")))
 
-    type_c = defaultdict(int)
-    for r in records:
-        type_c[r["sign_type"]] += 1
-    print(f"\n  sign_type distribution:")
-    for t, c in sorted(type_c.items(), key=lambda x: -x[1]):
-        print(f"    {t:10} {c:6}  ({100*c/len(records):.1f}%)")
-
-    if missing:
-        with open(OUTPUT_WARNINGS, "w", encoding="utf-8-sig", newline="") as f:
-            w = csv.writer(f)
-            w.writerow(["word_id", "unresolved_name", "sign_type", "provenance", "period_index", "count"])
-           
-            grouped = defaultdict(list)
-            for name, occurrences in missing.items():
-                for word_id, provenance, period_index in occurrences:
-                    grouped[(name, provenance, period_index)].append(word_id)
-            rows = sorted(grouped.items(), key=lambda kv: -len(kv[1]))
-            for (name, provenance, period_index), word_ids in rows:
-                w.writerow([word_ids[0], name, "UNKNOWN", provenance, period_index, len(word_ids)])
-        print(f"\n[WARNINGS] {len(missing)} unique unresolved names, "
-              f"{sum(len(v) for v in missing.values())} total occurrences -> {OUTPUT_WARNINGS}")
-
+    with open(OUTPUT_WARNINGS, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["word_id", "name", "problem", "provenance", "period_index", "count"])
+        grouped = defaultdict(list)
+        for name, occ in missing.items():
+            for word_id, prov, per in occ:
+                grouped[(name, prov, per)].append(word_id)
+        for (name, prov, per), ids in sorted(grouped.items(), key=lambda kv: -len(kv[1])):
+            problem = ("not in sign_graphemes.csv" if name in lookup.not_in_table
+                       else "no code point / unresolved")
+            w.writerow([ids[0], name, problem, prov, per, len(ids)])
+        for name, n in lookup.not_in_table.most_common():
+            w.writerow(["", name, "decomposed here: not in sign_graphemes.csv", "", "", n])
+    print(f"[WARNINGS] {len(missing):,} names without code point or unresolved, "
+          f"{len(lookup.not_in_table):,} names not in the table -> {OUTPUT_WARNINGS}")
 
 
 if __name__ == "__main__":
-    import sys
     if len(sys.argv) > 2:
         main(sys.argv[1], sys.argv[2])
     else:
         for need in (DEFAULT_ATF, DEFAULT_META):
             if not need.exists():
-                sys.exit(f"[ERROR] not found: {need}\n"
-                         f"        give both as arguments: python3 {Path(__file__).name} "
-                         f"<atf_file_or_folder> <metadata_csv_or_folder>")
+                sys.exit(f"[ERROR] not found: {need}\n        give both as arguments: "
+                         f"python3 {Path(__file__).name} <atf_file_or_folder> <metadata_csv_or_folder>")
         main(str(DEFAULT_ATF), str(DEFAULT_META))

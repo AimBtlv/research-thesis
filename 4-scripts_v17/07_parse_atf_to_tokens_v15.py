@@ -1,39 +1,29 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Name: 07_parse_atf_to_tokens_v14.py (= 1_transferTrLit_Sign_v14.py)
-Description: Workflow Stage 1, Step 5 (part 1). ATF -> atf_tokens.csv
-             (one row per token) + warnings.csv (unresolved tokens).
-             v14.6 (normalization of sign names, block NORMALIZATION OF SIGN NAMES):
-             1. N1-N10: a sign name written in ATF (capitals, pipes, the
-                sign of a qualifier reading(SIGN)) is compared by its
-                normalized key (|UDxU+U+U| = |UD×(U.U.U)|, @aka / @pname of
-                osl.asl). A name that is not one sign but a sequence of signs
-                with known names (|GIŠ+TUG2|) becomes token_kind 'sequence':
-                resolved_name = 'GIŠ + TUG₂', one row per sign in Step 5.2.
-             2. N12: a reading of an OSL compound (attested compound
-                reading) wins over a name of the syllabaries that has no code
-                point; names of Uruk2 (archaic list) come last in simple_dict.
-             3. N13: a reading that is in no dictionary is looked up in the
-                @v values of osl.asl (only if exactly one sign has it).
-             4. Tokenizer: ASCII h, = h; glosses {{...}} are read as normal
-                text; a bracket group that stands alone, (x) or (...), is
-                unbracketed; '.' inside |...| and spaces inside (...) do not
-                cut a word; ';' is removed; ':' separates signs like '.';
-                numbers with '+' (1(diš)+n) and sexagesimal numbers (1:30)
-                are numerals; x| and |x are unreadable.
-             5. An editorial alternative a/b (ša/ta) is token_kind
-                'alternative': it is not counted as an unresolved token and
-                gets no sign in Step 5.2 (decision of the editor, not of the
-                scribe).
-Author: Aima, fixes prepared with Claude
-Date: 2026-12-07
-Version: 14.9 (v14.9: when one reading belongs to several compounds, a
-         compound with code points for all its signs wins over one with a
-         placeholder X: zimbir -> |UD.GIŠ%GIŠ.NUN|.
-         v14.7: after the first run, brackets after + . % & × are kept, and a compound found by name or value that has no row of its
-         own is split into its signs; v14.8: <(...)> = implicit text of the
-         editor (MIN<(gu-un ni-sa-nu)>) is removed, it is not on the tablet)
+Name: 07_parse_atf_to_tokens_v15.py (= 1_transferTrLit_Sign_v15.py)
+Description: Workflow Stage 1, Step 5.1. Reads the ATF transliterations and
+             finds, for every reading, the sign of the catalogue
+             (sign_catalogue_v13.csv): one row per token in atf_tokens.csv.
+             The reading is only the key that leads to the sign; the graphemes
+             of the sign are added in Step 5.2 (08).
+             v15.0 (graphemic workflow):
+               - every token gets line_ref = surface:column:line, written as
+                 in the gold standard (obv:1:3), from the @obverse / @reverse /
+                 @column lines of the ATF;
+               - MERGE_READING_SPANS = False: a span of several readings
+                 (ku3-babbar) is no longer merged into one compound sign of
+                 the reading table; every reading is resolved as a sign of its
+                 own. The graphemes are the same, and the cases where the
+                 merged compound had other glyphs (manual check P08) disappear;
+               - USE_INFERRED = False: guessed readings of compounds (joined
+                 readings of the components) are not used at all.
+             A single reading of a compound sign (am = |GUD×KUR|, iti =
+             |UD×(U.U.U)|) is still resolved as before.
+Author: Aima
+Date: 2026-12-11
+Version: 15.0
+Usage: python3 07_parse_atf_to_tokens_v15.py [atf_file_or_folder]
 """
 import csv
 import re
@@ -210,6 +200,10 @@ snn = _NS(key=_snn_key, split_top=_snn_split_top, reading_key=_snn_reading_key,
 
 # CONFIGURATION
 
+# v15.0: graphemic workflow (see the docstring)
+MERGE_READING_SPANS = False   # True = v14 behaviour (ku3-babbar -> one compound)
+USE_INFERRED = False          # True = v14 behaviour (guessed compound readings)
+
 
 # --- Paths (relative to the repository: research-thesis/<scripts folder>/<this file>) ---
 from pathlib import Path as _P
@@ -235,7 +229,7 @@ OUTPUT_TXT_DIR = OUTPUT_DIR / "txt"
 SUB_MAP = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
 
 TOKENS_FIELDNAMES = [
-    "p_number", "line_num", "word_id", "raw_atf_token",
+    "p_number", "line_num", "line_ref", "word_id", "raw_atf_token",
     "resolved_name", "token_kind", "confidence", "source", "determinative",
     "underscore_region", "editorial_state",
 ]
@@ -350,13 +344,7 @@ def load_compound_dicts(path: str) -> tuple:
                     if not reading:
                         continue
                     r_norm = normalize_name(reading)
-                    # v14.9: a compound whose components all have a code
-                    # point wins over one with a placeholder (zimbir:
-                    # |UD.GIŠ%GIŠ.NUN| of OB, not the ED form
-                    # |UD.(GIŠ%GIŠ)@g.AN| that only comes first in the table)
-                    old = attested.get(r_norm)
-                    if old is None or (old in PLACEHOLDER_FORMS and cf not in PLACEHOLDER_FORMS):
-                        attested[r_norm] = cf
+                    attested.setdefault(r_norm, cf)
                     # narrow self-citing case: reading IS the compound's own name
                     if r_norm == cf_norm:
                         for variant in x_operator_variants(r_norm):
@@ -584,7 +572,8 @@ def tokenize_word(word: str, attested_dict: dict, inferred_dict: dict) -> list:
     n = len(parts)
     # state: None = unresolved, else the finished token dict
     slots = [None] * n
-    i = 0
+    # v15.0: no merging of spans of several readings (graphemic workflow)
+    i = 0 if MERGE_READING_SPANS else n
     while i < n:
         if slots[i] is not None:
             i += 1
@@ -607,8 +596,8 @@ def tokenize_word(word: str, attested_dict: dict, inferred_dict: dict) -> list:
         if not matched:
             i += 1
 
-    # PASS 2 
-    i = 0
+    # PASS 2 (v15.0: only with USE_INFERRED)
+    i = 0 if USE_INFERRED else n
     while i < n:
         if slots[i] is not None:
             i += 1
@@ -871,6 +860,28 @@ def split_tablets(text: str) -> list:
     return [text[a:b] for a, b in zip(starts, starts[1:] + [len(text)])]
 
 
+# v15.0: surface and column of a line, read exactly as the gold standard
+# reads them (goldlib.iter_text_lines), so that line_ref is the same on both
+# sides: '@obverse' -> obv, '@column 2' -> column 2, '@tablet' keeps the
+# surface. line_ref = first three letters of the surface : column : line.
+SURFACE_TAGS = ("obverse", "reverse", "left", "right", "top", "bottom", "edge", "seal",
+                "envelope", "tablet", "case", "surface", "fragment", "object", "prism",
+                "face", "docket")
+
+
+def update_position(at_line: str, surface: str, column: str) -> tuple:
+    tag = at_line[1:].split()[0] if len(at_line) > 1 else ""
+    if tag in SURFACE_TAGS:
+        if tag in ("tablet", "envelope", "case", "object"):
+            surface = tag if tag not in ("tablet", "object") else surface
+        else:
+            surface = at_line[1:].strip()
+        column = ""
+    elif tag == "column":
+        column = at_line.split(None, 1)[1].strip() if " " in at_line else ""
+    return surface, column
+
+
 def process_atf_text(text: str, simple_dict: dict, attested_dict: dict,
                       inferred_dict: dict, source_by_form: dict,
                       token_rows: list, txt_lines: list, missing: dict) -> None:
@@ -881,8 +892,12 @@ def process_atf_text(text: str, simple_dict: dict, attested_dict: dict,
     base_lang = m_lang.group(1).lower() if m_lang else ""
     region_label = "akkadian" if base_lang.startswith("sux") else "sumerogram"
 
+    surface, column = "", ""          # v15.0: position of the line (line_ref)
     for raw_line in text.splitlines():
         line = raw_line.rstrip("\n")
+        if line.rstrip().startswith("@"):
+            surface, column = update_position(line.rstrip(), surface, column)
+            continue
         if not line.strip() or re.match(r'^([&#@$>]|\|\|)', line.strip()):
             continue
         m = re.match(r'^(\S+)\s+(.*)', line)
@@ -891,6 +906,7 @@ def process_atf_text(text: str, simple_dict: dict, attested_dict: dict,
         line_num, content = m.group(1), m.group(2).strip()
         if not content:
             continue
+        line_ref = f"{(surface or 'obverse')[:3]}:{column}:{line_num.rstrip('.')}"
 
         cleaned = preprocess_line(content)
         plain = re.sub(r"[_\[\]<>]", "", cleaned).replace(NBSP, " ")   # txt mirror without marks
@@ -931,7 +947,7 @@ def process_atf_text(text: str, simple_dict: dict, attested_dict: dict,
             if True:
                 if is_broken_marker(word):
                     token_rows.append({
-                        "p_number": p_number, "line_num": line_num, "word_id": word_id,
+                        "p_number": p_number, "line_num": line_num, "line_ref": line_ref, "word_id": word_id,
                         "raw_atf_token": word, "resolved_name": word,
                         "token_kind": "broken", "confidence": "", "source": "",
                         "determinative": det_str, "underscore_region": region,
@@ -941,7 +957,7 @@ def process_atf_text(text: str, simple_dict: dict, attested_dict: dict,
 
                 if is_numeral(word):
                     token_rows.append({
-                        "p_number": p_number, "line_num": line_num, "word_id": word_id,
+                        "p_number": p_number, "line_num": line_num, "line_ref": line_ref, "word_id": word_id,
                         "raw_atf_token": word, "resolved_name": word,
                         "token_kind": "numeral", "confidence": "", "source": "",
                         "determinative": det_str, "underscore_region": region,
@@ -955,7 +971,7 @@ def process_atf_text(text: str, simple_dict: dict, attested_dict: dict,
                     editorial = editorial_label(tf)
                     if tok["kind"] == "compound":
                         token_rows.append({
-                            "p_number": p_number, "line_num": line_num, "word_id": word_id,
+                            "p_number": p_number, "line_num": line_num, "line_ref": line_ref, "word_id": word_id,
                             "raw_atf_token": tok["text"], "resolved_name": tok["resolved"],
                             "token_kind": "compound", "confidence": tok["confidence"],
                             "source": source_by_form.get(tok["resolved"], "") if tok["confidence"] == "attested" else "",
@@ -967,7 +983,7 @@ def process_atf_text(text: str, simple_dict: dict, attested_dict: dict,
                         if kind == "unresolved":
                             missing[normalize_name(tok["text"])] = missing.get(normalize_name(tok["text"]), 0) + 1
                         token_rows.append({
-                            "p_number": p_number, "line_num": line_num, "word_id": word_id,
+                            "p_number": p_number, "line_num": line_num, "line_ref": line_ref, "word_id": word_id,
                             "raw_atf_token": tok["text"], "resolved_name": resolved,
                             "token_kind": kind,
                             "confidence": "attested" if kind in ("atomic", "compound", "sequence") else "",
@@ -983,8 +999,6 @@ def process_atf_text(text: str, simple_dict: dict, attested_dict: dict,
 def main(atf_folder: str):
     print(f"[INFO] Loading dictionaries")
     simple_dict = load_simple_dict(INPUT_CATALOGUE)
-    # v14.9: placeholders first, the compound dictionaries use them
-    PLACEHOLDER_FORMS.update(load_placeholder_forms(INPUT_CATALOGUE))
     attested_dict, inferred_dict, source_by_form = load_compound_dicts(INPUT_COMPOUND_TABLE)
     NAME_INDEX.update(build_name_index(INPUT_CATALOGUE))   # v14
     # v14.6: resolver of the normalized names (catalogue names first, then OSL)

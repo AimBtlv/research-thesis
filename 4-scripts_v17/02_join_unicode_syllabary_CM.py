@@ -20,7 +20,14 @@ Description: Workflow Stage 1, Step 1.2. Restoration of the empty script
              step1_syllabary_osl_disagreements.csv (18 signs, for review).
              v1.2: the identity of a sign is decided by OSL through its code
              point; the syllabary gives the readings when it names the same sign.
-
+             v2.0 (graphemic workflow): the archaic list of Uruk
+             (syllabary_uruk2.txt) is not read (USE_URUK2 = False), as in
+             Step 1.1. The numbers 779 / 455 / 18 of the reading workflow
+             change accordingly (see 09_verify_pipeline.py).
+Author: Aima
+Date: 2026-12-11
+Version: 2.0
+Usage: python3 02_join_unicode_syllabary_CM.py
 """
 
 import csv
@@ -37,13 +44,14 @@ OUTPUT_DIR = Path(__file__).resolve().parent / "output" / "step1"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 UNICODE_CSV = UA / "1_unicodeSigns.csv"
+# v2.0: the proto-cuneiform list of Uruk is not used (as in Step 1.1)
+USE_URUK2 = False
 # (file, uruk_preprocessing) in the original reading order: order matters,
 # because the first sign name / reading found wins in the indexes
 SYLLABARIES = [
     (PROF / "syllabary_CM.txt", False),
     (PROF / "additional_signs.txt", False),
-    (PROF / "syllabary_uruk2.txt", True),
-]
+] + ([(PROF / "syllabary_uruk2.txt", True)] if USE_URUK2 else [])
 OSL_FILE = UA / "6_osl.asl"   # v1.2: sign identity by code point
 MATCHED_CSV = OUTPUT_DIR / "3_matched_signs_full.csv"
 UNMATCHED_CSV = OUTPUT_DIR / "4_unmatched_for_review.csv"

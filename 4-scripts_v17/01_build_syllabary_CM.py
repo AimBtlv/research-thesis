@@ -2,8 +2,19 @@
 # -*- coding: utf-8 -*-
 """
 Name: 01_build_syllabary_CM.py
-Description: Workflow Stage 1, Step 1.1. Merges the CM syllabary, Uruk2 and the additional signs into Syllabary_CM.csv. Fix: input files are read with utf-8-sig (two inputs start with a BOM, which was read as part of the first entry). Output: output/step1/Syllabary_CM.csv.
-
+Description: Workflow Stage 1, Step 1.1. Merges the CM syllabary and the
+             additional signs into Syllabary_CM.csv (output/step1/).
+             Input files are read with utf-8-sig (two inputs start with a
+             BOM, which was read as part of the first entry).
+             v2.0 (graphemic workflow): the archaic sign list of Uruk
+             (syllabary_uruk2.txt, proto-cuneiform) is no longer merged, as
+             asked by the supervisor: it has no readings, belongs to another
+             period and only adds archaic sign names. USE_URUK2 = True
+             restores the old behaviour.
+Author: Aima
+Date: 2026-12-11
+Version: 2.0
+Usage: python3 01_build_syllabary_CM.py
 """
 
 import csv
@@ -30,6 +41,9 @@ ADDITIONAL_FILE = PROF / "additional_signs.txt"
 OUTPUT_CSV      = OUTPUT_DIR / "Syllabary_CM.csv"
 
 FIELDNAMES = ["phonetic_reading", "sign_name", "source"]
+
+# v2.0: the proto-cuneiform list of Uruk is not used (supervisor's notes, point 1)
+USE_URUK2 = False
 
 
 #1. Parse syllabary_CM.txt
@@ -223,16 +237,19 @@ def print_summary(cm, uruk2, additional, merged) -> None:
 
 def main() -> None:
     print("=" * 65)
-    print("  build_syllabary_CM.py  —  Stage A / Step 1")
-    print("  Building master Syllabary_CM.csv from three source files")
+    print("  build_syllabary_CM.py  —  Stage 1 / Step 1.1")
+    print("  Building master Syllabary_CM.csv from the source files")
     print("=" * 65 + "\n")
 
-    for f in [CM_FILE, URUK2_FILE, ADDITIONAL_FILE]:
+    needed = [CM_FILE, ADDITIONAL_FILE] + ([URUK2_FILE] if USE_URUK2 else [])
+    for f in needed:
         if not f.exists():
             sys.exit(f"[ERROR] File not found: {f}")
 
     cm         = parse_cm(CM_FILE)
-    uruk2      = parse_uruk2(URUK2_FILE)
+    uruk2      = parse_uruk2(URUK2_FILE) if USE_URUK2 else []
+    if not USE_URUK2:
+        print("  [URUK2]      not used (USE_URUK2 = False)")
     additional = parse_additional(ADDITIONAL_FILE)
 
     merged = merge(cm, uruk2, additional)

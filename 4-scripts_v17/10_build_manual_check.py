@@ -2,8 +2,32 @@
 # -*- coding: utf-8 -*-
 """
 Name: 10_build_manual_check.py
-
-
+Description: Workflow Stage 1, Step 6.0 (first half). Builds the files of the
+             manual check: the cases the expert must decide, each with its
+             counts in the Old Babylonian corpus (school / practical, sites,
+             an example). The expert writes the answer in the column
+             `decision` (and its value column); 11_apply_manual_check.py
+             applies the answers before the next run of the parser.
+             v2.0 (graphemic workflow): only the files about the IDENTITY of
+             a sign and its graphemes are built:
+               P02  name of a compound that is also a simple sign (log)
+               P09  syllabary name without Unicode used in the corpus
+               P10  one reading, two signs (OSL / catalogue): decides which
+                    grapheme is counted
+               P11  syllabary and OSL disagree about a Unicode sign
+               P12  unresolved tokens
+               P15  registered name with the code of another sign (log)
+               P16  graphemes of every compound sign of the corpus on the
+                    shallow and the deep level (new)
+             The files about readings of compounds and their Unicode
+             components (P01, P03-P08, P13, P14) are no longer built: in
+             the graphemic workflow readings are only a lookup key and the
+             graphemes come from the sign name (Step 4b), not from the
+             Unicode components.
+Author: Aima
+Date: 2026-12-11
+Version: 2.0
+Usage: python3 10_build_manual_check.py
 """
 
 import csv
@@ -11,7 +35,6 @@ import importlib.util
 import json
 import re
 import sys
-import types
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -26,6 +49,7 @@ DISAG = OUT / "step1" / "step1_syllabary_osl_disagreements.csv"
 SYLL = OUT / "step1" / "Syllabary_CM.csv"
 TOKENS = OUT / "step5" / "atf_tokens.csv"
 GRAPH = OUT / "step5" / "grapheme.csv"
+GRAPHEMES = OUT / "step4" / "sign_graphemes.csv"           # Step 4b (12)
 WARN = OUT / "step5" / "warnings.csv"
 OSL = DP / "step1" / "6_osl.asl"
 UNICODE = DP / "step1" / "1_unicodeSigns.csv"
@@ -37,20 +61,10 @@ SUB = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
 
 
 # ---------------------------------------------------------------- helpers
-def load_module(name, file_name, stub_function_layer=False):
+def load_module(name, file_name):
     """Load a pipeline script whose name starts with a digit."""
-    if stub_function_layer and "function_layer" not in sys.modules:
-        # 08 imports 08a at module level; the function layer is not needed here
-        sys.modules["function_layer"] = types.ModuleType("function_layer")
     spec = importlib.util.spec_from_file_location(name, HERE / file_name)
     mod = importlib.util.module_from_spec(spec)
-    if stub_function_layer:
-        real = mod.__dict__
-        src = (HERE / file_name).read_text(encoding="utf-8")
-        src = src.replace('fl = _load_helper("function_layer", "08a_function_layer.py")',
-                          'fl = None')
-        exec(compile(src, str(HERE / file_name), "exec"), real)
-        return mod
     spec.loader.exec_module(mod)
     return mod
 
@@ -149,13 +163,11 @@ def token_stats(meta):
 
 # ------------------------------------------------------------------ main
 def main():
-    for p in (CAT, CTAB, TOKENS, GRAPH, OSL, UNICODE, SYLL):
+    for p in (CAT, CTAB, TOKENS, GRAPH, OSL, UNICODE, SYLL, GRAPHEMES):
         if not p.exists():
             sys.exit(f"[ERROR] missing input: {p}\n        run 00_run_pipeline.py first")
 
     m06 = load_module("p06", "06_build_sign_catalogue_v13.py")
-    m07 = load_module("p07", "07_parse_atf_to_tokens_v14.py")
-    m08 = load_module("p08", "08_tokens_to_grapheme_v14.py", stub_function_layer=True)
 
     print("[1] osl.asl, catalogue, compound table")
     unicode_ref = m06.load_unicode_reference(UNICODE)
@@ -197,33 +209,6 @@ def main():
     by_name, spans, inferred, unresolved, reading, reading_sign = token_stats(meta)
     summary = {}
 
-    # P01 modifier lost ------------------------------------------------
-    rows = []
-    for key, crow in entities.items():
-        cf = key[2]
-        if key != first[cf] or method(cf) != "name split (× / &)":
-            continue
-        inner = cf.strip("|")
-        op = "×" if "×" in inner else "&"
-        dropped = []
-        stored = comp_cols(crow)["components_names"].split(" + ")
-        for part in inner.split(op):
-            if "@" not in part or part in stored:
-                continue
-            if not (m06.lookup_component_uid(part, entity_v) in unicode_ref
-                    or m06.lookup_component_uid(part, m06.FORM_INDEX)):
-                dropped.append(f"{part} -> {re.sub(r'@[a-zA-Z0-9]+$', '', part)}")
-        if dropped:
-            rows.append({"compound_form": cf, "parent_sign": parent(key),
-                         "modifier_dropped": "; ".join(dropped), **comp_cols(crow),
-                         **by_name.get(cf, EMPTY).cols()})
-    rows.sort(key=lambda r: -r["tokens_in_OB_corpus"])
-    summary["P01"] = write_csv("P01_modifier_lost.csv", rows,
-        ["compound_form", "parent_sign", "modifier_dropped", "components_names",
-         "components_unicode", "glyph", "sign_lists", "tokens_in_OB_corpus", "tokens_school",
-         "tokens_practical", "top_sites", "corpus_example",
-         "decision", "correct_components", "comment"], "P01")
-
     # P02 name = compound and simple sign (auto-fixed in 06 v13.1) -------
     rows = []
     for r in cat:
@@ -252,134 +237,6 @@ def main():
          "tokens_in_OB_corpus", "tokens_school", "tokens_practical", "top_sites",
          "corpus_example", "decision", "comment"], "P02")
     p02_forms = {r["osl_form"] for r in rows}
-
-    # P03 / P04 readings of compounds (nested check on whole components) --
-    syll_names = sorted({r["sign_name"] for r in read_csv(SYLL)})
-    p03, p04 = [], []
-    for r in ctab:
-        cf = r["compound_form"]
-        if cf in p02_forms or r["reading_status"] == "ATTESTED_DIRECT":
-            continue
-        hidden_v = m06.ALL_V_VALUES.get(cf, []) if not entity_v.get(cf, {}).get("v_values") else []
-        key = first.get(cf)
-        base = {"compound_form": cf, "operator_in_name": operator(cf),
-                **(comp_cols(entities[key]) if key else {}),
-                "component_reading_inferred": r["component_reading_inferred"],
-                **by_name.get(cf, EMPTY).cols()}
-        if hidden_v:
-            base["auto_fix"] = "06 v13.1: @v of another entry of the same name: " + " | ".join(hidden_v)
-        nested = [n for n in syll_names if m06.is_nested_in(cf, n)][:5]
-        if nested and not hidden_v:
-            base["nested_in_forms"] = "; ".join(nested)
-            p04.append(base)
-        else:
-            if r["reading_status"] == "NESTED_IN_LONGER_FORM" and not hidden_v:
-                base["auto_fix"] = ("06 v13.1: old 'nested' match was accidental ("
-                                    + r["nested_in_forms"][:80] + ")")
-            p03.append(base)
-    for lst in (p03, p04):
-        lst.sort(key=lambda r: (-r["tokens_in_OB_corpus"], r["compound_form"]))
-    common = ["compound_form", "operator_in_name", "components_names", "components_unicode",
-              "glyph", "component_reading_inferred", "tokens_in_OB_corpus", "tokens_school",
-              "tokens_practical", "top_sites", "corpus_example", "sign_lists", "auto_fix"]
-    summary["P03"] = write_csv("P03_no_attested_reading.csv", p03,
-        common + ["decision", "reading_by_professor", "source", "comment"], "P03")
-    summary["P04"] = write_csv("P04_nested_in_longer_form.csv", p04,
-        common[:1] + ["nested_in_forms"] + common[1:] +
-        ["decision", "reading_by_professor", "source", "comment"], "P04")
-
-    # P05 guessed readings: matches the parser actually made with them ----
-    rows = []
-    for (raw, cf), st in inferred.items():
-        rows.append({"raw_atf_token": raw, "resolved_compound": cf,
-                     **(comp_cols(entities[first[cf]]) if cf in first else {}), **st.cols()})
-    rows.sort(key=lambda r: -r["tokens_in_OB_corpus"])
-    summary["P05"] = write_csv("P05_inferred_matches.csv", rows,
-        ["raw_atf_token", "resolved_compound", "components_names", "glyph",
-         "tokens_in_OB_corpus", "tokens_school", "tokens_practical", "top_sites",
-         "corpus_example", "decision", "correct_reading_or_signs", "comment"], "P05")
-
-    # P06 duplicated components (auto-fixed in 08 v14.5) -----------------
-    per_form = defaultdict(list)
-    for key in entities:
-        per_form[key[2]].append(key)
-    rows = []
-    for cf, keys in per_form.items():
-        if len(keys) < 2:
-            continue
-        n_first = len(entities[keys[0]])
-        n_all = sum(len(entities[k]) for k in keys)
-        uid_sets = {tuple(r["unicode_id"] for r in sorted(entities[k],
-                    key=lambda r: int(r["component_position"] or 0))) for k in keys}
-        rows.append({"compound_form": cf, "entries_in_osl": len(keys),
-                     "entries": "; ".join(f"{k[0]} / {k[1] or '(sign)'}" for k in keys),
-                     "components_before": n_all, "components_after": n_first,
-                     "extra_rows_per_token_before": n_all - n_first,
-                     "same_components_in_all_entries": "yes" if len(uid_sets) == 1 else "NO",
-                     "status": "auto-fixed (08 v14.5)",
-                     **comp_cols(entities[keys[0]]), **by_name.get(cf, EMPTY).cols()})
-    rows.sort(key=lambda r: -r["tokens_in_OB_corpus"])
-    summary["P06"] = write_csv("P06_duplicated_components.csv", rows,
-        ["compound_form", "entries_in_osl", "entries", "components_names", "glyph",
-         "components_before", "components_after", "extra_rows_per_token_before",
-         "same_components_in_all_entries", "status",
-         "tokens_in_OB_corpus", "tokens_school", "tokens_practical", "top_sites",
-         "corpus_example", "decision", "comment"], "P06")
-
-    # P07 placeholder components -----------------------------------------
-    rows = []
-    for cf, key in first.items():
-        uids = [r["unicode_id"] for r in entities[key]]
-        if all(is_code(u) for u in uids):
-            continue
-        st = by_name.get(cf, EMPTY)
-        multi = any(re.search(r"[-.]", raw) for (raw, c) in spans if c == cf)
-        rows.append({"compound_form": cf, "parent_sign": parent(key), "method": method(cf),
-                     **comp_cols(entities[key]),
-                     "osl_v": " | ".join(entity_v.get(cf, {}).get("v_values", [])),
-                     "auto_fix": ("07 v14.4: spans of several readings split into simple signs; "
-                                  if multi else "") + "08 v14.5: placeholder stored without code",
-                     **st.cols()})
-    rows.sort(key=lambda r: -r["tokens_in_OB_corpus"])
-    summary["P07"] = write_csv("P07_placeholder_components.csv", rows,
-        ["compound_form", "parent_sign", "method", "components_names", "components_unicode",
-         "glyph", "osl_v", "auto_fix", "tokens_in_OB_corpus", "tokens_school",
-         "tokens_practical", "top_sites", "corpus_example", "sign_lists",
-         "decision", "correct_components", "comment"], "P07")
-    placeholder = {r["compound_form"] for r in rows}
-
-    # P08 span merged, glyphs differ from the separate readings ----------
-    simple = m07.load_simple_dict(CAT)
-    att, inf, src = m07.load_compound_dicts(CTAB)
-    m07.NAME_INDEX.update(m07.build_name_index(CAT))
-    atomic_lookup, comp_lookup = m08.load_sign_lookup(CAT)
-    rows = []
-    for (raw, cf), st in spans.items():
-        if cf in placeholder:
-            continue
-        pieces = [x for x in re.split(r"[-.]", raw) if x]
-        sep_names, sep_uids = [], []
-        for x in pieces:
-            name, kind, _ = m07.resolve_single_piece(x, simple, {}, {})
-            sep_names.append(name if kind == "atomic" else f"{x}?")
-            sep_uids.append(atomic_lookup.get(name, {}).get("unicode_id", "") if kind == "atomic" else "")
-        comp_uids = [u for _, u, _ in comp_lookup.get(cf, [])]
-        if sep_uids == comp_uids or "" in sep_uids:
-            continue
-        rows.append({"raw_atf_token": raw, "resolved_compound": cf,
-                     "compound_unicode": "; ".join(comp_uids),
-                     "compound_glyph": "".join(g for _, _, g in comp_lookup.get(cf, [])),
-                     "separate_signs": " + ".join(sep_names),
-                     "separate_unicode": "; ".join(sep_uids),
-                     "separate_glyph": "".join(atomic_lookup.get(n, {}).get("sign_grapheme", "")
-                                               for n in sep_names),
-                     "reading_source": src.get(cf, ""), **st.cols()})
-    rows.sort(key=lambda r: -r["tokens_in_OB_corpus"])
-    summary["P08"] = write_csv("P08_span_glyphs_differ.csv", rows,
-        ["raw_atf_token", "resolved_compound", "compound_unicode", "compound_glyph",
-         "separate_signs", "separate_unicode", "separate_glyph", "reading_source",
-         "tokens_in_OB_corpus", "tokens_school", "tokens_practical", "top_sites",
-         "corpus_example", "decision", "comment"], "P08")
 
     # P09 syllabary-only names without Unicode used in the corpus --------
     # value -> OSL entries, read line by line from osl.asl, so that a @v that
@@ -508,49 +365,6 @@ def main():
         ["normalized_token", "kind_guess", "tokens_in_OB_corpus", "tokens_school", "tokens_practical",
          "top_sites", "corpus_example", "decision", "sign_or_reading", "comment"], "P12")
 
-    # P13 compounds the script could not split ---------------------------
-    rows, seen = [], set()
-    for r in cat:
-        nm = r["osl_form"] or r["sign_name"]
-        if r["sign_source"] != "OSL" or r["sign_structure"] != "not_identified" or nm in seen:
-            continue
-        if not re.search(r"[×&]", nm):
-            continue
-        seen.add(nm)
-        reason = ("nested parentheses (compound inside compound)" if "(" in nm
-                  else "component not found as @sign / @form")
-        rows.append({"entity": nm, "parent_sign": r["sign_name"] if r["osl_form"] else "",
-                     "hint_in_catalogue": r["structural_hint"], "reason": reason,
-                     "sign_lists": clean_lists(r["signList_analogue"]),
-                     **by_name.get(nm, EMPTY).cols()})
-    rows.sort(key=lambda r: (-r["tokens_in_OB_corpus"], r["entity"]))
-    summary["P13"] = write_csv("P13_compound_unresolved.csv", rows,
-        ["entity", "parent_sign", "hint_in_catalogue", "reason", "sign_lists",
-         "tokens_in_OB_corpus", "decision", "correct_components", "comment"], "P13")
-
-    # P14 control sample of the decompositions ---------------------------
-    rows = []
-    useq_n = 0
-    for cf, key in sorted(first.items(), key=lambda kv: -by_name.get(kv[0], EMPTY).n):
-        st = by_name.get(cf, EMPTY)
-        if not st.n or cf in placeholder:
-            continue
-        m = method(cf)
-        if m == "@useq":
-            if useq_n >= 30:
-                continue
-            useq_n += 1
-            part = "C (@useq sample)"
-        else:
-            part = "B (name split, in corpus)"
-        rows.append({"compound_form": cf, "part": part, "method": m, "parent_sign": parent(key),
-                     **comp_cols(entities[key]), **st.cols()})
-    summary["P14"] = write_csv("P14_decomposition_control.csv", rows,
-        ["compound_form", "part", "method", "parent_sign", "components_names",
-         "components_unicode", "glyph", "sign_lists", "tokens_in_OB_corpus", "tokens_school",
-         "tokens_practical", "top_sites", "corpus_example",
-         "decision", "correct_components", "comment"], "P14")
-
     # P15 registered name took the code of a @form row of another sign ---
     registered = {r["sign_name"] for r in cat if not r.get("osl_form")}
     old_first, own = {}, {}
@@ -577,6 +391,29 @@ def main():
         ["sign_name", "old_unicode_id", "old_glyph", "old_taken_from", "new_unicode_id",
          "new_glyph", "status", "tokens_in_OB_corpus", "tokens_school", "tokens_practical",
          "top_sites", "corpus_example", "decision", "comment"], "P15")
+
+    # P16 graphemes of the compound signs of the corpus (Step 4b) --------
+    # every sign name used in the corpus whose graphemes the expert should
+    # see: a compound (more than one grapheme on one of the levels) or a
+    # name changed by the rules (modifier removed, number sign, placeholder,
+    # modifier on a bracketed group, '+' inside '×', name not parsed)
+    rows = []
+    for g in read_csv(GRAPHEMES):
+        st = by_name.get(g["sign_name"])
+        if not st or not st.n:
+            continue
+        if g["n_shallow"] == "1" and g["n_deep"] == "1" and not g["log"]:
+            continue
+        rows.append({"sign_name": g["sign_name"], "grapheme_name": g["grapheme_name"],
+                     "shallow": g["shallow"], "deep": g["deep"],
+                     "levels_differ": g["levels_differ"], "log": g["log"],
+                     "decomposition_source": g["decomposition_source"], **st.cols()})
+    rows.sort(key=lambda r: (-r["tokens_in_OB_corpus"], r["sign_name"]))
+    summary["P16"] = write_csv("P16_grapheme_decomposition.csv", rows,
+        ["sign_name", "grapheme_name", "shallow", "deep", "levels_differ", "log",
+         "decomposition_source", "tokens_in_OB_corpus", "tokens_school", "tokens_practical",
+         "top_sites", "corpus_example", "decision", "correct_shallow", "correct_deep",
+         "comment"], "P16")
 
     with open(DEST / "summary.json", "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=1)

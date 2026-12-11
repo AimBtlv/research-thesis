@@ -8,7 +8,7 @@ Description: Workflow Stage 1, Step 2. Extracts the lexical series Diri
              Only the paths are changed: the Oracc downloads are expected in
              2-dataset/DataProfile/oracc_dcclt/. If they are absent the step
              is skipped and the existing diri_lexical_list.csv is used.
-Author: Aima, paths prepared with Claude
+Author: Aima
 Date: 2026-11-23
 Version: 1.4 (Oracc JSON in 2-dataset/DataProfile/step2/dcclt/, found
          automatically; the corpusjson folders found are listed; a run with
