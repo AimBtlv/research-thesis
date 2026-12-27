@@ -11,10 +11,7 @@ Description: Workflow Stage 1, Step 1.1. Merges the CM syllabary and the
              asked by the supervisor: it has no readings, belongs to another
              period and only adds archaic sign names. USE_URUK2 = True
              restores the old behaviour.
-Author: Aima
-Date: 2026-12-11
-Version: 2.0
-Usage: python3 01_build_syllabary_CM.py
+
 """
 
 import csv
@@ -24,7 +21,7 @@ from pathlib import Path
 # 0. Paths
 
 
-# --- Paths (relative to the repository: research-thesis/<scripts folder>/<this file>) ---
+# Paths (relative to the repository: research-thesis/<scripts folder>/<this file>) 
 from pathlib import Path as _P
 ROOT = _P(__file__).resolve().parents[1]                 # research-thesis/
 DP = ROOT / "2-dataset" / "DataProfile"

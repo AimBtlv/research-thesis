@@ -21,9 +21,17 @@ Description: Workflow Stage 1, Step 5.2. atf_tokens.csv -> grapheme.csv, the
              v15.0 (graphemic workflow): the layer of the sign function
              (LOGO / SYLL, scripts 08a and 08b) is no longer used, and a
              compound is no longer split into one row per Unicode component.
+             v15.2: signs that Unicode does not encode get the private code
+             (PUA) given to them by the supervisor (font proof "Varianti
+             cuneiformi", 2026-12-10), from 2-dataset/DataProfile/pua/
+             pua_signs.csv (only rows with use = yes). The column code_type
+             says where the code comes from: UNICODE, PUA, UNICODE+PUA or
+             NONE. A PUA code only DISPLAYS the sign: the graphemes and every
+             count of the analysis are the same with or without it.
 Author: Aima
 Date: 2026-12-11
-Version: 15.0
+Version: 15.2 (PUA codes of the supervisor for signs without Unicode;
+         15.1: a token without any grapheme, e.g. |X+X|, is not a row)
 Usage: python3 08_tokens_to_grapheme_v15.py [atf_file_or_folder metadata_csv_or_folder]
 """
 
@@ -49,6 +57,8 @@ DEFAULT_META = INPUTDATA / "1.downloadCorpusATF" / "OBP_full" / "allOBP_metadata
 
 INPUT_CATALOGUE = OUT / "step4" / "sign_catalogue_v13.csv"
 INPUT_GRAPHEMES = OUT / "step4" / "sign_graphemes.csv"      # Step 4b (12)
+# v15.2: private codes (PUA) of the supervisor for signs without Unicode
+INPUT_PUA = ROOT / "2-dataset" / "DataProfile" / "pua" / "pua_signs.csv"
 INPUT_TOKENS = OUTPUT_DIR / "atf_tokens.csv"
 OUTPUT_GRAPHEME = OUTPUT_DIR / "grapheme.csv"
 OUTPUT_WARNINGS = OUTPUT_DIR / "warnings_grapheme.csv"
@@ -61,7 +71,7 @@ GRAPHEME_FIELDS = [
     # the reading: only the key that led to the sign
     "reading", "token_kind", "confidence", "source",
     # the sign
-    "sign_name", "grapheme_name", "unicode_id", "sign_grapheme",
+    "sign_name", "grapheme_name", "unicode_id", "sign_grapheme", "code_type",
     # the graphemes (the unit of the analysis)
     "shallow", "n_shallow", "deep", "n_deep", "decomposition_source",
     # the text
@@ -416,23 +426,85 @@ class GraphemeLookup:
         return out
 
 
-def display_codes(row: dict, atomic_lookup: dict, compound_components: dict) -> tuple:
-    """(unicode_id, glyph) of a token, only to display the sign."""
-    name, kind = row["resolved_name"], row["token_kind"]
-    names = [name] if kind != "sequence" else [n for n in name.split(" + ") if n != "X"]
-    codes, glyphs = [], []
-    for n in names:
-        if n in atomic_lookup and (kind == "atomic" or n not in compound_components):
-            info = atomic_lookup[n]
-            if is_code_point(info["unicode_id"]):
-                codes.append(info["unicode_id"].replace(" [unverified]", ""))
-                glyphs.append(info["sign_grapheme"])
-        elif n in compound_components:
-            for _, uid, glyph in compound_components[n]:
-                if uid:
-                    codes.append(uid.replace(" [unverified]", ""))
-                    glyphs.append(glyph)
-    return SEP.join(codes), "".join(glyphs)
+def load_pua(path, module) -> dict:
+    """grapheme_name -> PUA code ('U+E108'), only rows with use = yes. The
+    names are normalised with the functions of 12, so that they match the
+    column grapheme_name whatever their spelling in the file."""
+    pua = {}
+    if not Path(path).exists():
+        return pua
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f):
+            if r.get("use", "").strip().lower() != "yes":
+                continue
+            key = module.decompose(r["sign_name"].strip())["normalised_name"]
+            pua.setdefault(key, r["pua_code"].strip().upper())
+    return pua
+
+
+def code_glyph(code: str) -> str:
+    """The character of a code point 'U+E108' (shown only with the font of the
+    supervisor for a PUA code)."""
+    return chr(int(code[2:], 16))
+
+
+class DisplayCodes:
+    """(unicode_id, glyph, code_type) of a token, only to DISPLAY the sign.
+    Order of the sources for every sign (whole token or member of a sequence):
+      1. a simple sign with its own Unicode code point;
+      2. the PUA code of the supervisor for the whole sign;
+      3. the Unicode components of the compound in the catalogue;
+      4. the PUA code of its parts at the top level ('.'):
+         |LAGAR@g&LAGAR@g.LAGAR@g&LAGAR@g| -> E109 E109."""
+
+    def __init__(self, atomic_lookup, compound_components, pua, module):
+        self.atomic, self.components, self.pua, self.module = \
+            atomic_lookup, compound_components, pua, module
+        self.norm = {}
+
+    def _normalised(self, name: str) -> str:
+        if name not in self.norm:
+            self.norm[name] = self.module.decompose(name)["normalised_name"]
+        return self.norm[name]
+
+    def _top_parts(self, name: str) -> list:
+        """Parts of a name at its top level '.' (empty if it is not a sequence)."""
+        node = self.module.Parser(self.module.normalise_writing(name), set())
+        try:
+            tree = node.parse()
+        except self.module.ParseError:
+            return []
+        return [self.module.render(p) for p in tree.parts] if tree.kind == "seq" else []
+
+    def _one(self, name: str, compound: bool) -> list:
+        """List of (code, glyph, kind) for one sign."""
+        info = self.atomic.get(name)
+        if info and not compound and is_code_point(info["unicode_id"]):
+            return [(info["unicode_id"].replace(" [unverified]", ""), info["sign_grapheme"], "UNICODE")]
+        key = self._normalised(name)
+        if key in self.pua:
+            return [(self.pua[key], code_glyph(self.pua[key]), "PUA")]
+        if info and is_code_point(info["unicode_id"]) and name not in self.components:
+            return [(info["unicode_id"].replace(" [unverified]", ""), info["sign_grapheme"], "UNICODE")]
+        comps = [(uid.replace(" [unverified]", ""), glyph, "UNICODE")
+                 for _, uid, glyph in self.components.get(name, []) if uid]
+        if comps:
+            return comps
+        parts = self._top_parts(name)
+        if parts and all(p in self.pua for p in parts):
+            return [(self.pua[p], code_glyph(self.pua[p]), "PUA") for p in parts]
+        return []
+
+    def get(self, row: dict) -> tuple:
+        name, kind = row["resolved_name"], row["token_kind"]
+        if kind == "sequence":
+            codes = [c for n in name.split(" + ") if n.strip() and n != "X"
+                     for c in self._one(n.strip(), compound=n.strip() in self.components)]
+        else:
+            codes = self._one(name, compound=(kind == "compound"))
+        kinds = {k for _, _, k in codes}
+        code_type = "NONE" if not codes else ("UNICODE+PUA" if len(kinds) > 1 else kinds.pop())
+        return SEP.join(c for c, _, _ in codes), "".join(g for _, g, _ in codes), code_type
 
 
 EMPTY_META = {"artifact_id": "", "corpus_id": "", "genre_name": "", "provenance": "",
@@ -441,8 +513,7 @@ EMPTY_META = {"artifact_id": "", "corpus_id": "", "genre_name": "", "provenance"
               "genre_uncertain": "", "period_uncertain": "", "provenience_uncertain": ""}
 
 
-def process_tokens(tokens_path, lookup, atomic_lookup, compound_components,
-                   artifact_meta_index, atf_meta_index, writer):
+def process_tokens(tokens_path, lookup, display, artifact_meta_index, atf_meta_index, writer):
     stats, missing = Counter(), defaultdict(list)
     with open(tokens_path, encoding="utf-8-sig") as f:
         for row in csv.DictReader(f):
@@ -458,7 +529,13 @@ def process_tokens(tokens_path, lookup, atomic_lookup, compound_components,
                         (row["word_id"], meta.get("provenance", ""), meta.get("period_index", "")))
                 continue
             g = lookup.get(row["resolved_name"])
-            uid, glyph = display_codes(row, atomic_lookup, compound_components)
+            if not g["shallow"]:
+                # v15.1: a sequence of unreadable signs only (|X+X|) has no
+                # grapheme: it is counted like an unreadable token
+                stats["skipped_no_grapheme"] += 1
+                continue
+            uid, glyph, code_type = display.get(row)
+            stats["code_" + code_type] += 1
             if not uid:
                 stats["tokens_without_code"] += 1
                 missing[row["resolved_name"]].append(
@@ -474,7 +551,7 @@ def process_tokens(tokens_path, lookup, atomic_lookup, compound_components,
                 "reading": row["raw_atf_token"], "token_kind": kind,
                 "confidence": row["confidence"], "source": row["source"],
                 "sign_name": row["resolved_name"], "grapheme_name": g["grapheme_name"],
-                "unicode_id": uid, "sign_grapheme": glyph,
+                "unicode_id": uid, "sign_grapheme": glyph, "code_type": code_type,
                 "shallow": SEP.join(g["shallow"]), "n_shallow": len(g["shallow"]),
                 "deep": SEP.join(g["deep"]), "n_deep": len(g["deep"]),
                 "decomposition_source": g["source"],
@@ -497,8 +574,10 @@ def main(atf_folder: str = str(DEFAULT_ATF), metadata_folder: str = str(DEFAULT_
     print(f"[INFO] {len(lookup.table):,} sign names in {INPUT_GRAPHEMES.name}")
 
     atomic_lookup, compound_components = load_sign_lookup(INPUT_CATALOGUE)
+    pua = load_pua(INPUT_PUA, module)
+    display = DisplayCodes(atomic_lookup, compound_components, pua, module)
     print(f"[INFO] code points for display: {len(atomic_lookup):,} simple signs, "
-          f"{len(compound_components):,} compounds")
+          f"{len(compound_components):,} compounds, {len(pua)} PUA codes ({INPUT_PUA.name})")
 
     artifact_meta_index = load_all_artifact_metadata(metadata_folder)
     print(f"[INFO] {len(artifact_meta_index):,} tablets with CDLI artifact metadata")
@@ -510,13 +589,14 @@ def main(atf_folder: str = str(DEFAULT_ATF), metadata_folder: str = str(DEFAULT_
     with open(OUTPUT_GRAPHEME, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.DictWriter(f, fieldnames=GRAPHEME_FIELDS, extrasaction="ignore")
         w.writeheader()
-        stats, missing = process_tokens(INPUT_TOKENS, lookup, atomic_lookup,
-                                        compound_components, artifact_meta_index,
+        stats, missing = process_tokens(INPUT_TOKENS, lookup, display, artifact_meta_index,
                                         atf_meta_index, w)
 
     print(f"\n[RESULT] {stats['rows']:,} token rows -> {OUTPUT_GRAPHEME}")
     print(f"  graphemes: shallow {stats['shallow']:,}, deep {stats['deep']:,}")
     print(f"  tokens without a code point to display: {stats['tokens_without_code']:,}")
+    print("  code type: " + ", ".join(
+        f"{k[5:]} {v:,}" for k, v in sorted(stats.items()) if k.startswith("code_")))
     print("  decomposition source: " + ", ".join(
         f"{k[7:]} {v:,}" for k, v in sorted(stats.items()) if k.startswith("source_")))
     print("  not rows of grapheme.csv: " + ", ".join(

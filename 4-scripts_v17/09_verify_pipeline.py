@@ -17,7 +17,7 @@ Description: Workflow Stage 1, check after every run. Counts the outputs of
                  the checks of the sign function (LOGO / SYLL) are removed.
 Author: Aima
 Date: 2026-12-11
-Version: 3.0
+Version: 3.2 (PUA codes of the supervisor; 3.1: no row without a grapheme)
 Usage: python3 09_verify_pipeline.py
 """
 
@@ -69,10 +69,11 @@ REFERENCE = {
     "tokens_unresolved": 1142,
     "tokens_unreadable": 57637,
     # Step 5.2
-    "grapheme_rows": 2085862,
+    "grapheme_rows": 2085861,
     "graphemes_shallow": 2248568,
     "graphemes_deep": 2352192,
-    "rows_without_code_point": 86,
+    "rows_without_code_point": 2,
+    "rows_with_pua_code": 89,
 }
 
 # readings that belong to the compounds |ZI&ZI.LAGAB| / |ZI&ZI.EŠ₂| and must
@@ -244,9 +245,12 @@ def check_step5():
         return
 
     # Step 5.1: one pass over atf_tokens.csv
-    n_tok, n_noref, kinds, tablets = 0, 0, Counter(), set()
+    n_tok, n_noref, n_only_x, kinds, tablets = 0, 0, 0, Counter(), set()
     for r in iter_rows(tok_path):
         n_tok += 1
+        # a sequence of unreadable signs only (|X+X|) is not a row of grapheme.csv
+        n_only_x += r["token_kind"] == "sequence" and \
+            all(m.strip() == "X" for m in r["resolved_name"].split(" + "))
         kinds[r["token_kind"]] += 1
         tablets.add(r["p_number"])
         n_noref += not r.get("line_ref", "")
@@ -261,21 +265,28 @@ def check_step5():
     check("5.1", "tokens without line_ref (must be 0)", 0, n_noref)
 
     # Step 5.2: one pass over grapheme.csv (one row = one token)
-    n_gr = n_sh = n_dp = n_nocode = n_notab = 0
+    n_gr = n_sh = n_dp = n_nocode = n_notab = n_pua = 0
     expected_rows = kinds["atomic"] + kinds["compound"] + kinds["sequence"]
+    n_empty = 0
     for r in iter_rows(gr_path):
         n_gr += 1
         n_sh += int(r["n_shallow"])
         n_dp += int(r["n_deep"])
         n_nocode += not r["unicode_id"]
         n_notab += "NOT_IN_TABLE" in r["decomposition_source"]
+        n_empty += r["n_shallow"] == "0"
+        n_pua += "PUA" in r.get("code_type", "")
     check("5.2", "grapheme rows (tokens)", REFERENCE["grapheme_rows"], n_gr)
-    check("5.2", "rows = atomic + compound + sequence tokens of 5.1", expected_rows, n_gr)
+    check("5.2", "rows = atomic + compound + sequence tokens of 5.1 (without |X+X|)",
+          expected_rows - n_only_x, n_gr)
+    check("5.2", "rows without any grapheme (must be 0)", 0, n_empty)
     check("5.2", "graphemes, shallow level", REFERENCE["graphemes_shallow"], n_sh)
     check("5.2", "graphemes, deep level", REFERENCE["graphemes_deep"], n_dp)
     check("5.2", "rows whose sign is not in sign_graphemes.csv (must be 0)", 0, n_notab)
     check("5.2", "rows without a code point to display", REFERENCE["rows_without_code_point"],
           n_nocode)
+    check("5.2", "rows displayed with a PUA code of the supervisor (pua_signs.csv)",
+          REFERENCE["rows_with_pua_code"], n_pua)
 
 
 def report():
