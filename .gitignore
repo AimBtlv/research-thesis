@@ -1,24 +1,22 @@
+# Системные файлы
 .DS_Store
-2-dataset/InputData/1.downloadCorpusATF.zip
+
+# Python: виртуальные окружения и кэш
+.venv/
+**/.venv/
+__pycache__/
+*.pyc
+
+# Архивы
+*.zip
+
+# Результаты пайплайна (любая версия скриптов)
+4-scripts_v*/output/
+4-scripts_v*/run.log
+
+# Крупные сгенерированные CSV в DataProfile
 2-dataset/DataProfile/step5/*.csv
-**/.venv/
 
-# Игнорировать виртуальные окружения
-**/.venv/
-.venv/
-
-# Игнорировать крупные сгенерированные датасеты (>100 MB) и архивы
-2-dataset/DataProfile/step5/atf_tokens.csv
-2-dataset/DataProfile/step5/grapheme.csv
-*.zip
-
-# Виртуальные окружения
-**/.venv/
-.venv/
-
-# Крупные сгенерированные CSV (>100 MB) и архивы
-2-dataset/DataProfile/step5/atf_tokens.csv
-2-dataset/DataProfile/step5/grapheme.csv
-4-scripts_v15/output/step5/atf_tokens.csv
-4-scripts_v15/output/step5/grapheme.csv
-*.zip
+# Gold standard: промежуточные прогоны
+goldStandard_v2/rebuild/
+goldStandard_v2/runs/
