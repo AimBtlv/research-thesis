@@ -19,14 +19,16 @@ Description: Workflow Stage 1, Step 6.0 (first half). Builds the files of the
                P15  registered name with the code of another sign (log)
                P16  graphemes of every compound sign of the corpus on the
                     shallow and the deep level (new)
+               P17  corpus of every group of tablets "first CDLI genre +
+                    school flag" (from tablet_corpus.csv of 13; v2.1)
              The files about readings of compounds and their Unicode
              components (P01, P03-P08, P13, P14) are no longer built: in
              the graphemic workflow readings are only a lookup key and the
              graphemes come from the sign name (Step 4b), not from the
              Unicode components.
 Author: Aima
-Date: 2026-12-11
-Version: 2.0
+Date: 2026-12-29
+Version: 2.1 (P17: corpus assignment)
 Usage: python3 10_build_manual_check.py
 """
 
@@ -50,6 +52,7 @@ SYLL = OUT / "step1" / "Syllabary_CM.csv"
 TOKENS = OUT / "step5" / "atf_tokens.csv"
 GRAPH = OUT / "step5" / "grapheme.csv"
 GRAPHEMES = OUT / "step4" / "sign_graphemes.csv"           # Step 4b (12)
+TABLET_CORPUS = OUT / "step5" / "tablet_corpus.csv"         # Step 5.3 (13)
 WARN = OUT / "step5" / "warnings.csv"
 OSL = DP / "step1" / "6_osl.asl"
 UNICODE = DP / "step1" / "1_unicodeSigns.csv"
@@ -415,9 +418,63 @@ def main():
          "top_sites", "corpus_example", "decision", "correct_shallow", "correct_deep",
          "comment"], "P16")
 
+    # P17 corpus of the groups of tablets (Step 5.3) ---------------------
+    summary["P17"] = build_p17()
+
     with open(DEST / "summary.json", "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=1)
     print(f"[3] done -> {DEST}")
+
+
+# questions of the rule of 13 that only the expert can answer
+P17_QUESTIONS = [
+    (lambda g, f, c: c == "UNASSIGNED" and g.lower().startswith(
+        ("official", "royal", "votive", "seals")),
+     "royal or votive text: no corpus of the thesis. ROYAL, EXCLUDED or another corpus?"),
+    (lambda g, f, c: c == "UNASSIGNED" and g == "(empty)",
+     "no genre and no school flag: UNASSIGNED / EXCLUDED, or single tablets in "
+     "professor_corpus_tablets.csv?"),
+    (lambda g, f, c: c == "UNASSIGNED",
+     "no rule fits: which corpus?"),
+    (lambda g, f, c: c == "LETTER" and "literary" in g.lower(),
+     "'letter' is checked before 'literary': LETTER or LIT?"),
+    (lambda g, f, c: c == "LEXICAL" and f == "0",
+     "lexical list without the CDLI school flag: LEXICAL or SCHOOL?"),
+]
+
+
+def build_p17():
+    """One row per group 'first CDLI genre + school flag' of tablet_corpus.csv.
+    The expert confirms the corpus (OK) or gives another one (CHANGE + corpus);
+    11 writes the decisions to professor_corpus_rules.csv, 13 applies them."""
+    if not TABLET_CORPUS.exists():
+        print("  P17: tablet_corpus.csv missing (run 13_assign_corpus.py): not built")
+        return 0
+    groups = defaultdict(lambda: {"tablets": 0, "tokens": 0, "corpus": Counter(),
+                                  "rule": Counter(), "sites": Counter(), "examples": []})
+    for r in read_csv(TABLET_CORPUS):
+        g = groups[(r["genre_first"], r["is_school_text"] or "0")]
+        g["tablets"] += 1
+        g["tokens"] += int(r["n_tokens"] or 0)
+        g["corpus"][r["corpus"]] += 1
+        g["rule"][r["rule"]] += 1
+        g["sites"][r["provenance"] or "(empty)"] += 1
+        if len(g["examples"]) < 3:
+            g["examples"].append(r["artifact_id"])
+    rows = []
+    for (genre, flag), g in groups.items():
+        corpus = g["corpus"].most_common(1)[0][0]
+        question = next((q for test, q in P17_QUESTIONS if test(genre, flag, corpus)), "")
+        rows.append({"genre_first": genre, "is_school_text": flag,
+                     "tablets": g["tablets"], "tokens": g["tokens"],
+                     "current_corpus": ", ".join(f"{k} {v}" for k, v in g["corpus"].most_common()),
+                     "rule": ", ".join(f"{k} {v}" for k, v in g["rule"].most_common()),
+                     "top_sites": ", ".join(f"{s} {c}" for s, c in g["sites"].most_common(4)),
+                     "example_tablets": " ".join(g["examples"]), "question": question})
+    rows.sort(key=lambda r: (r["question"] == "", -r["tablets"], r["genre_first"]))
+    return write_csv("P17_corpus_assignment.csv", rows,
+        ["genre_first", "is_school_text", "tablets", "tokens", "current_corpus", "rule",
+         "top_sites", "example_tablets", "question", "decision", "corpus", "comment"], "P17")
 
 
 def operator(cf):

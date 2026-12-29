@@ -28,9 +28,15 @@ Description: Workflow Stage 1, Step 5.2. atf_tokens.csv -> grapheme.csv, the
              says where the code comes from: UNICODE, PUA, UNICODE+PUA or
              NONE. A PUA code only DISPLAYS the sign: the graphemes and every
              count of the analysis are the same with or without it.
+             v15.3: the column corpus_id is removed. The corpus of a tablet
+             is assigned by 13_assign_corpus.py (tablet_corpus.csv), from the
+             CDLI flag is_school_text and the CDLI genre, with explicit rules
+             and the decisions of the supervisor. The CDLI fields stay here
+             unchanged; a genre is no longer guessed from the ATF text.
 Author: Aima
-Date: 2026-12-11
-Version: 15.2 (PUA codes of the supervisor for signs without Unicode;
+Date: 2026-12-29
+Version: 15.3 (no corpus_id: corpora are assigned by 13;
+         15.2: PUA codes of the supervisor for signs without Unicode;
          15.1: a token without any grapheme, e.g. |X+X|, is not a row)
 Usage: python3 08_tokens_to_grapheme_v15.py [atf_file_or_folder metadata_csv_or_folder]
 """
@@ -77,12 +83,12 @@ GRAPHEME_FIELDS = [
     # the text
     "determinative", "editorial_state",
     # the tablet
-    "corpus_id", "genre_name", "provenance", "modern", "archaeological_context",
+    "genre_name", "provenance", "modern", "archaeological_context",
     "period_index", "period_dates", "languages", "is_school_text",
     "genre_uncertain", "period_uncertain", "provenience_uncertain",
 ]
 
-META_FIELDS = ("corpus_id", "genre_name", "provenance", "modern", "archaeological_context",
+META_FIELDS = ("genre_name", "provenance", "modern", "archaeological_context",
                "period_index", "period_dates", "languages", "is_school_text",
                "genre_uncertain", "period_uncertain", "provenience_uncertain")
 TOKEN_KINDS_IN_TABLE = ("atomic", "compound", "sequence")
@@ -204,21 +210,6 @@ PERIOD_TABLE = [
     ("hellenistic", "Hellenistic", 300),
 ]
 
-CORPUS_TABLE = [
-    ("lexical", "SCHOOL", "Lexical / school corpus"),
-    ("school", "SCHOOL", "Lexical / school corpus"),
-    ("eduba", "SCHOOL", "Lexical / school corpus"),
-    ("administrative", "ADMIN", "Administrative corpus"),
-    ("admin", "ADMIN", "Administrative corpus"),
-    ("legal", "LEGAL", "Legal corpus"), ("literary", "LIT", "Literary corpus"),
-    ("hymn", "LIT", "Literary corpus"), ("myth", "LIT", "Literary corpus"),
-    ("ritual", "LIT", "Literary corpus"), ("letter", "LETTER", "Letters"),
-    ("trade", "TRADE", "Trade / commercial corpus"),
-    ("royal", "ROYAL", "Royal inscriptions"),
-    ("mathematical", "MATH", "Mathematical corpus"),
-    ("astronomical", "ASTRO", "Astronomical corpus"),
-]
-
 PROVENANCE_CONTEXT = {
     "nippur": "Nippur", "ur": "Ur", "uruk": "Uruk", "lagash": "Lagash",
     "girsu": "Lagash", "umma": "Umma", "eridu": "Eridu", "sippar": "Sippar",
@@ -227,14 +218,6 @@ PROVENANCE_CONTEXT = {
     "kish": "Kish", "shuruppak": "Shuruppak", "drehem": "Ur",
     "garšana": "Garšana", "ebla": "Ebla", "mari": "Mari",
 }
-
-
-GENRE_TO_CORPUS = [
-    ("lexical", "SCHOOL"), ("school", "SCHOOL"), ("administrative", "ADMIN"),
-    ("legal", "LEGAL"), ("literary", "LIT"), ("letter", "LETTER"),
-    ("royal", "ROYAL"), ("mathematical", "MATH"), ("astronomical", "ASTRO"),
-    ("omen", "OMEN"), ("ritual", "LIT"), ("lexical", "SCHOOL"),
-]
 
 
 PERIOD_SPLIT_RE = re.compile(r'^(.*?)\s*\(([^()]*)\)\s*$')
@@ -271,11 +254,6 @@ def metadata_from_row(row) -> dict:
     here, not be presented with the same confidence as a certain one."""
     p_number = f"P{int(row['artifact_id']):06d}"
     genres = row.get("genres", "").strip()
-    corpus_id = ""
-    for kw, cid in GENRE_TO_CORPUS:
-        if kw in genres.lower():
-            corpus_id = cid
-            break
 
     provenience_raw = row.get("provenience", "").strip()
     provenience, modern = split_provenance(provenience_raw)
@@ -289,7 +267,6 @@ def metadata_from_row(row) -> dict:
 
     return {
         "artifact_id": p_number,
-        "corpus_id": corpus_id,
         "genre_name": genres,
         "provenance": provenience,
         "modern": modern,
@@ -336,7 +313,7 @@ def load_all_artifact_metadata(metadata_folder: str) -> dict:
 
 
 def parse_atf_metadata(header_text: str, p_number: str) -> dict:
-    meta = {"artifact_id": p_number, "corpus_id": "", "genre_name": "",
+    meta = {"artifact_id": p_number, "genre_name": "",
             "provenance": "", "modern": "", "archaeological_context": "",
             "period_index": "", "period_dates": "", "languages": "",
             "is_school_text": "", "genre_uncertain": "",
@@ -353,10 +330,6 @@ def parse_atf_metadata(header_text: str, p_number: str) -> dict:
     for kw, label, date in PERIOD_TABLE:
         if kw in full_text:
             meta["period_index"], meta["period_dates"] = label, str(date)
-            break
-    for kw, cid, gname in CORPUS_TABLE:
-        if kw in full_text:
-            meta["corpus_id"], meta["genre_name"] = cid, gname
             break
     for city, context in PROVENANCE_CONTEXT.items():
         if city in full_text:
@@ -507,7 +480,7 @@ class DisplayCodes:
         return SEP.join(c for c, _, _ in codes), "".join(g for _, g, _ in codes), code_type
 
 
-EMPTY_META = {"artifact_id": "", "corpus_id": "", "genre_name": "", "provenance": "",
+EMPTY_META = {"artifact_id": "", "genre_name": "", "provenance": "",
               "modern": "", "archaeological_context": "", "period_index": "",
               "period_dates": "", "languages": "", "is_school_text": "",
               "genre_uncertain": "", "period_uncertain": "", "provenience_uncertain": ""}

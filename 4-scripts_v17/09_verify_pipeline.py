@@ -15,9 +15,12 @@ Description: Workflow Stage 1, check after every run. Counts the outputs of
                - Step 5.2: grapheme.csv has one row per token; the numbers of
                  graphemes on the shallow and the deep level are checked;
                  the checks of the sign function (LOGO / SYLL) are removed.
+             v3.3: Step 5.3, tablet_corpus.csv of 13 (one row per tablet of
+             grapheme.csv, known corpora only, counts of SCHOOL and
+             UNASSIGNED).
 Author: Aima
-Date: 2026-12-11
-Version: 3.2 (PUA codes of the supervisor; 3.1: no row without a grapheme)
+Date: 2026-12-29
+Version: 3.3 (Step 5.3 corpora; 3.2: PUA codes; 3.1: no row without a grapheme)
 Usage: python3 09_verify_pipeline.py
 """
 
@@ -74,7 +77,14 @@ REFERENCE = {
     "graphemes_deep": 2352192,
     "rows_without_code_point": 2,
     "rows_with_pua_code": 89,
+    # Step 5.3 (13_assign_corpus.py; run of 29.12.2026, no decision of P17 yet)
+    "corpus_school_tablets": 707,
+    "corpus_unassigned_tablets": 450,
 }
+
+# the corpora of 13_assign_corpus.py
+CORPORA = {"SCHOOL", "LEXICAL", "ADMIN", "LEGAL", "LETTER", "LIT", "SCHOLARLY",
+           "ROYAL", "UNASSIGNED", "EXCLUDED"}
 
 # readings that belong to the compounds |ZI&ZI.LAGAB| / |ZI&ZI.EŠ₂| and must
 # never appear on a simple-sign row of the form |ZI&ZI| (regression of v13.1)
@@ -268,8 +278,10 @@ def check_step5():
     n_gr = n_sh = n_dp = n_nocode = n_notab = n_pua = 0
     expected_rows = kinds["atomic"] + kinds["compound"] + kinds["sequence"]
     n_empty = 0
+    tokens_by_tablet = Counter()
     for r in iter_rows(gr_path):
         n_gr += 1
+        tokens_by_tablet[r["artifact_id"]] += 1
         n_sh += int(r["n_shallow"])
         n_dp += int(r["n_deep"])
         n_nocode += not r["unicode_id"]
@@ -287,6 +299,31 @@ def check_step5():
           n_nocode)
     check("5.2", "rows displayed with a PUA code of the supervisor (pua_signs.csv)",
           REFERENCE["rows_with_pua_code"], n_pua)
+    check_step5_3(tokens_by_tablet)
+
+
+def check_step5_3(tokens_by_tablet):
+    """tablet_corpus.csv of 13: one row per tablet of grapheme.csv."""
+    path = OUT / "step5" / "tablet_corpus.csv"
+    if not path.exists():
+        check("5.3", "tablet_corpus.csv exists", True, False)
+        return
+    rows = list(iter_rows(path))
+    ids = {r["artifact_id"] for r in rows}
+    corpora = Counter(r["corpus"] for r in rows)
+    wrong_tokens = sum(1 for r in rows
+                       if int(r["n_tokens"] or 0) != tokens_by_tablet.get(r["artifact_id"], 0))
+    check("5.3", "rows of tablet_corpus.csv = tablets of grapheme.csv",
+          len(tokens_by_tablet), len(rows))
+    check("5.3", "tablets of grapheme.csv without a corpus row (must be 0)",
+          0, len(set(tokens_by_tablet) - ids))
+    check("5.3", "rows with an unknown corpus (must be 0)",
+          0, sum(v for k, v in corpora.items() if k not in CORPORA))
+    check("5.3", "rows whose n_tokens differs from grapheme.csv (must be 0)", 0, wrong_tokens)
+    check("5.3", "tablets of the corpus SCHOOL", REFERENCE["corpus_school_tablets"],
+          corpora["SCHOOL"])
+    check("5.3", "tablets without a corpus (UNASSIGNED)", REFERENCE["corpus_unassigned_tablets"],
+          corpora["UNASSIGNED"])
 
 
 def report():

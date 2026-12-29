@@ -17,16 +17,22 @@ Description: Workflow Stage 1 (graphemic workflow). Runs the whole pipeline
                07     Step 5.1  ATF -> atf_tokens.csv (reading -> sign)
                08     Step 5.2  atf_tokens.csv -> grapheme.csv (one row = one
                                 token, with its graphemes on both levels)
+               13     Step 5.3  corpus of every tablet -> tablet_corpus.csv
+                                (CDLI school flag, CDLI genre, decisions of P17)
                09     check     PASS / DIFF for every step
                10     Step 6.0  files of the manual check for the professor
              The run stops at the first script that fails and prints its name.
              Options:
                  --from 12   start at script 12 and run the rest of the list
                              (e.g. after a change of the grapheme rules)
+                 --from 13   only the corpora, the check and the P files
+                             (after a decision of P17 only: first run
+                             python3 11_apply_manual_check.py, then
+                             --from 13, so that 07 and 08 are not repeated)
                  --list      only print the scripts and their steps
 Author: Aima
-Date: 2026-12-11
-Version: 2.0
+Date: 2026-12-29
+Version: 2.1 (13_assign_corpus.py, Step 5.3)
 Usage: python3 00_run_pipeline.py [--from NN] [--list]
 """
 
@@ -47,8 +53,9 @@ SCRIPTS = [
     ("12_build_sign_graphemes.py",      "4b",    "graphemes of every sign (shallow / deep)"),
     ("07_parse_atf_to_tokens_v15.py",   "5.1",   "ATF -> atf_tokens.csv (whole OB corpus)"),
     ("08_tokens_to_grapheme_v15.py",    "5.2",   "atf_tokens.csv -> grapheme.csv"),
+    ("13_assign_corpus.py",             "5.3",   "corpus of every tablet -> tablet_corpus.csv"),
     ("09_verify_pipeline.py",           "check", "PASS / DIFF for every step"),
-    ("10_build_manual_check.py",        "6.0a",  "files P02-P16 for the manual check"),
+    ("10_build_manual_check.py",        "6.0a",  "files P02-P17 for the manual check"),
 ]
 
 HERE = Path(__file__).resolve().parent      # the scripts always run from their own folder

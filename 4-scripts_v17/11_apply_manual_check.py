@@ -23,7 +23,11 @@ Description: Workflow Stage 1, Step 6.0 (second half): applies the expert
                          - the graphemes of a sign on the shallow and / or
                            the deep level (P16): written to
                            output/step6/professor_grapheme_rules.csv, which
-                           12_build_sign_graphemes.py reads.
+                           12_build_sign_graphemes.py reads;
+                         - the corpus of a group of tablets "first CDLI
+                           genre + school flag" (P17): written to
+                           output/step6/professor_corpus_rules.csv, which
+                           13_assign_corpus.py reads.
                          Every changed catalogue row keeps the check_id of
                          its decision.
              3. REPORT   Writes what was applied, what was only recorded
@@ -38,8 +42,8 @@ Description: Workflow Stage 1, Step 6.0 (second half): applies the expert
              The script can be run any number of times: the untouched output
              of 06 is kept as *_auto.csv and every run starts from it.
 Author: Aima
-Date: 2026-12-11
-Version: 2.0
+Date: 2026-12-29
+Version: 2.1 (P17: corpus of a group of tablets)
 Usage: python3 11_apply_manual_check.py [folder_with_P_files]
        default folder: 2-dataset/manual_check_v2_package/manual_check_v2/,
        else output/manual_check_v2/
@@ -65,6 +69,11 @@ CTAB_AUTO = OUT / "step4" / "compound_form_reading_table_v13_auto.csv"
 REGISTER = DP / "step6" / "professor_decisions.csv"
 STEP6 = OUT / "step6"
 GRAPHEME_RULES = STEP6 / "professor_grapheme_rules.csv"     # read by 12
+CORPUS_RULES = STEP6 / "professor_corpus_rules.csv"         # read by 13
+CORPUS_RULE_FIELDS = ["genre_first", "is_school_text", "corpus", "check_id"]
+# the corpora of 13_assign_corpus.py
+CORPORA = {"SCHOOL", "LEXICAL", "ADMIN", "LEGAL", "LETTER", "LIT", "SCHOLARLY",
+           "ROYAL", "UNASSIGNED", "EXCLUDED"}
 APPLIED = STEP6 / "manual_check_applied.csv"
 REPORT = STEP6 / "manual_check_report.md"
 P_FOLDERS = [ROOT / "2-dataset" / "manual_check_v2_package" / "manual_check_v2",
@@ -110,6 +119,11 @@ SPEC = {
             "value": ["correct_shallow", "correct_deep"],
             "apply": {"CORRECT"}, "record": {"OK"},
             "manual": {"UNSURE"}, "needs_value": {"CORRECT"}},
+    # P17: the corpus of a group "first CDLI genre + school flag" (13)
+    "P17": {"file": "P17_corpus_assignment.csv", "key": ["genre_first", "is_school_text"],
+            "value": "corpus",
+            "apply": {"CHANGE"}, "record": {"OK"},
+            "manual": {"UNSURE"}, "needs_value": {"CHANGE"}},
 }
 # files of the reading workflow (scripts 10 v1.x): kept in the register,
 # not applied any more
@@ -341,7 +355,7 @@ def apply(register):
         shutil.copy(CAT, CAT_AUTO)
         shutil.copy(CTAB, CTAB_AUTO)
     cat = Catalogue()
-    grapheme_rules, log = [], []
+    grapheme_rules, corpus_rules, log = [], [], []
 
     for a in sorted(register, key=lambda r: (r["file"], r["check_id"])):
         msg, status = "", "applied"
@@ -375,6 +389,14 @@ def apply(register):
                       f"deep [{deep or 'automatic'}]")
             grapheme_rules.append({"sign_name": key_parts[0], "shallow": shallow.strip(),
                                    "deep": deep.strip(), "check_id": a["check_id"]})
+        elif a["file"] == "P17":
+            corpus = a["value"].strip().upper()
+            action = f"tablets of {key_parts[0]} (school flag {key_parts[1]}) -> {corpus}"
+            if corpus not in CORPORA:
+                msg = f"unknown corpus {corpus} (allowed: {', '.join(sorted(CORPORA))})"
+            else:
+                corpus_rules.append({"genre_first": key_parts[0], "is_school_text": key_parts[1],
+                                     "corpus": corpus, "check_id": a["check_id"]})
         else:
             status, action = "manual", "no automatic action for this decision"
         if msg and not msg.startswith("note:"):
@@ -383,6 +405,7 @@ def apply(register):
 
     cat.save()
     write_csv(GRAPHEME_RULES, grapheme_rules, ["sign_name", "shallow", "deep", "check_id"])
+    write_csv(CORPUS_RULES, corpus_rules, CORPUS_RULE_FIELDS)
     return log
 
 
@@ -426,7 +449,8 @@ def report(folder, invalid, log, n_new, n_changed):
             lines.append("| " + " | ".join(str(r.get(c, "")).replace("|", "\\|") for c in cols) + " |")
     lines += ["", "*Files:* `professor_decisions.csv` (register, in 2-dataset/DataProfile/step6/), "
               "`manual_check_applied.csv` (one row per decision), `professor_grapheme_rules.csv` "
-              "(read by 12). Run 12, 07 and 08 again after this script."]
+              "(read by 12), `professor_corpus_rules.csv` (read by 13). Run 12, 07, 08 and 13 "
+              "again after this script."]
     REPORT.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -437,6 +461,7 @@ def main():
     if folder is None and not REGISTER.exists():
         # first run of the pipeline: nothing decided yet
         write_csv(GRAPHEME_RULES, [], ["sign_name", "shallow", "deep", "check_id"])
+        write_csv(CORPUS_RULES, [], CORPUS_RULE_FIELDS)
         print("[INFO] no P files and no register yet: nothing to apply "
               "(run 10, fill the P files, then run the pipeline again)")
         return
